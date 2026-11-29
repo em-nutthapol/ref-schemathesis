@@ -98,6 +98,48 @@ api-tests:
       - schemathesis-report/
 ```
 
+### GitLab security dashboard
+
+GitLab Ultimate shows Schemathesis findings in merge requests and in the Vulnerability Report.
+
+GitLab ignores security reports from failed jobs, so `api-fuzzing` passes when Schemathesis finds failures and `api-fuzzing-gate` fails the pipeline instead. `|| [ $? -eq 1 ]` accepts only exit code `1` (failures found). If Schemathesis cannot load the schema, the job fails, so GitLab does not replace the findings with an empty report.
+
+```yaml
+api-fuzzing:
+  stage: test
+  image:
+    name: schemathesis/schemathesis:stable
+    entrypoint: [""]
+  services:
+    - name: your-api:latest
+      alias: api
+  script:
+    - schemathesis run http://api:8080/openapi.json --wait-for-schema 60 --report-gitlab-path gl-api-fuzzing-report.json || [ $? -eq 1 ]
+  artifacts:
+    when: always
+    paths: [gl-api-fuzzing-report.json, gl-api-fuzzing-report/]
+    reports:
+      api_fuzzing: gl-api-fuzzing-report.json
+
+api-fuzzing-gate:
+  stage: test
+  needs: [api-fuzzing]
+  image:
+    name: schemathesis/schemathesis:stable
+    entrypoint: [""]
+  script:
+    - python -c "import json, sys; sys.exit(bool(json.load(open('gl-api-fuzzing-report.json'))['vulnerabilities']))"
+```
+
+Each vulnerability on the dashboard shows a curl command that reproduces it and links a HAR file from `gl-api-fuzzing-report/`, so keep that directory in the artifacts.
+
+With the pytest plugin, enable the report in `schemathesis.toml`, run `pytest ... || [ $? -eq 1 ]`, and keep the same `artifacts` block and gate job:
+
+```toml
+[reports.gitlab]
+path = "gl-api-fuzzing-report.json"
+```
+
 ## Using Configuration Files
 
 Create `schemathesis.toml` to avoid repeating options and maintain consistent settings:

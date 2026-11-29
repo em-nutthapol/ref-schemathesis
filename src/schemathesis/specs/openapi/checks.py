@@ -1680,6 +1680,7 @@ def _raise_no_auth_error(response: Response, case: Case, auth: AuthScenario) -> 
         scenario=auth,
         title=title,
         case_id=case.id,
+        accepted=accepted,
     )
 
 
