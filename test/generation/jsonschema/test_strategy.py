@@ -3,12 +3,13 @@ import re
 import sys
 from base64 import b64decode
 from fractions import Fraction
+from statistics import median
 
 import jsonschema_rs
 import pytest
-from hypothesis import Phase, assume, find, given, settings
+from hypothesis import HealthCheck, Phase, assume, find, given, settings
 from hypothesis import strategies as st
-from hypothesis.errors import InvalidArgument, NoSuchExample, Unsatisfiable
+from hypothesis.errors import FailedHealthCheck, InvalidArgument, NoSuchExample, Unsatisfiable
 from hypothesis.internal.observability import with_observability_callback
 from hypothesis.statistics import collector
 from jsonschema_rs import canonical
@@ -2384,6 +2385,13 @@ def test_canonical_typed_group_keeps_the_type():
 
 
 UNSATISFIABLE_ARRAY_SCHEMAS = [
+    # `contains` allows 100 different values.
+    {
+        "type": "array",
+        "contains": {"type": "integer", "minimum": 0, "maximum": 99},
+        "minContains": 150,
+        "uniqueItems": True,
+    },
     # No item can avoid matching `contains`, and `maxContains` allows fewer matches than `minItems` needs.
     {
         "type": "array",
@@ -2534,6 +2542,171 @@ def test_canonical_array_reaches_min_items_past_what_one_draw_fits(items, min_it
     schema = {"type": "array", "items": items, "minItems": min_items, "maxItems": min_items + 5}
     value = examples.generate_one(_canonical_strategy(schema, GenerationConfig(), jsonschema_rs.Draft202012Validator))
     assert jsonschema_rs.Draft202012Validator(schema).is_valid(value)
+
+
+OBJECT_WITH_ID = {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}
+UNIQUE_INTEGERS = {"type": "array", "items": {"type": "integer"}, "uniqueItems": True, "minItems": 1000}
+
+
+# All values of a test case share one budget, so lists that fit alone can outgrow it together.
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "array", "items": {"type": "string"}, "minItems": 1000},
+        {"type": "array", "items": HEAVY_OBJECT, "minItems": 1000, "maxItems": 1000},
+        {"type": "array", "prefixItems": [{"type": "string"}], "items": HEAVY_OBJECT, "minItems": 1000},
+        {"type": "array", "contains": HEAVY_OBJECT, "minContains": 1000},
+        {"type": "array", "uniqueItems": True, "minItems": 1000},
+        UNIQUE_INTEGERS,
+        {"type": "array", "items": {"type": "string"}, "uniqueItems": True, "minItems": 1000},
+        {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 0, "maximum": 1000000},
+            "uniqueItems": True,
+            "minItems": 1000,
+        },
+        {"type": "array", "items": {"enum": list(range(3000))}, "uniqueItems": True, "minItems": 3000},
+        {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 0, "maximum": 5999, "multipleOf": 2},
+            "uniqueItems": True,
+            "minItems": 3000,
+        },
+        {"type": "array", "items": {**UNIQUE_INTEGERS, "minItems": 100}, "uniqueItems": True, "minItems": 100},
+        {"type": "object", "minProperties": 1000, "additionalProperties": {"type": "string"}},
+    ],
+    ids=[
+        "strings",
+        "exact-length",
+        "after-prefix",
+        "contains",
+        "unique",
+        "unique-integers",
+        "unique-strings",
+        "unique-integers-in-range",
+        "every-enum-value",
+        "every-integer-in-range",
+        "nested-unique",
+        "properties",
+    ],
+)
+def test_canonical_long_lists_fit_into_one_value_together(schema):
+    setup()
+    names = list("abcdef")
+    schema = {"type": "object", "properties": dict.fromkeys(names, schema), "required": names}
+
+    @given(_canonical_strategy(schema, GenerationConfig(), jsonschema_rs.Draft202012Validator))
+    @settings(max_examples=5, database=None, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+    def test(value):
+        assert jsonschema_rs.Draft202012Validator(schema).is_valid(value)
+
+    test()
+
+
+@pytest.mark.parametrize(
+    ("is_unique", "another"),
+    [(False, {"type": "string"}), (True, {"type": "string"}), (True, {**UNIQUE_INTEGERS, "minItems": 100})],
+    ids=["repeated", "unique", "unique-beside-another-long-list"],
+)
+def test_canonical_long_recursive_lists_are_generated(is_unique, another):
+    setup()
+    node = {
+        "type": "object",
+        "properties": {"another": another, "children": {"$ref": "#/$defs/children"}},
+        "required": ["another"],
+    }
+    children = {"type": "array", "items": {"$ref": "#/$defs/node"}, "minItems": 100, "uniqueItems": is_unique}
+    schema = {"$ref": "#/$defs/children", "$defs": {"node": node, "children": children}}
+    values = generate_many(_canonical_strategy(schema, GenerationConfig(), jsonschema_rs.Draft202012Validator), 10)
+    assert any("children" in item for value in values for item in value)
+    assert all(map(jsonschema_rs.Draft202012Validator(schema).is_valid, values))
+
+
+# While items of `first` are drawn, `second` cannot nest `first` and has too few items; elsewhere it has enough.
+def test_canonical_long_lists_that_nest_each_other_are_generated():
+    setup()
+
+    def unique_objects(properties):
+        items = {"type": "object", "properties": properties, "additionalProperties": False}
+        return {"type": "array", "items": items, "uniqueItems": True, "minItems": 65}
+
+    first = unique_objects({"second": {"$ref": "#/$defs/second"}, "numbers": {**UNIQUE_INTEGERS, "minItems": 65}})
+    second = unique_objects({"first": {"$ref": "#/$defs/first"}})
+    schema = {
+        "type": "object",
+        "properties": {"a": {"$ref": "#/$defs/first"}, "b": {"$ref": "#/$defs/second"}},
+        "required": ["a", "b"],
+        "$defs": {"first": first, "second": second},
+    }
+    values = generate_many(_canonical_strategy(schema, GenerationConfig(), jsonschema_rs.Draft202012Validator), 1)
+    assert all(map(jsonschema_rs.Draft202012Validator(schema).is_valid, values))
+
+
+def test_canonical_long_list_beyond_its_different_values():
+    setup()
+    # The pattern matches 81 strings.
+    schema = {
+        "type": "array",
+        "items": {"type": "string", "pattern": "^[a-c]{4}$"},
+        "uniqueItems": True,
+        "minItems": 82,
+    }
+    with pytest.raises(Unsatisfiable):
+        generate_many(_canonical_strategy(schema, GenerationConfig(), jsonschema_rs.Draft202012Validator), 1)
+
+
+@pytest.mark.parametrize(
+    ("items", "min_items"),
+    [({"type": "array", "items": {"type": "null"}, "minItems": 100}, 30000), (UNIQUE_INTEGERS, 3000)],
+    ids=["repeated", "unique"],
+)
+def test_canonical_long_lists_with_millions_of_values_are_refused(items, min_items):
+    setup()
+    schema = {"type": "array", "items": items, "minItems": min_items, "uniqueItems": items is UNIQUE_INTEGERS}
+
+    @given(_canonical_strategy(schema, GenerationConfig(), jsonschema_rs.Draft202012Validator))
+    @settings(database=None, deadline=None)
+    def test(value):
+        raise NotImplementedError
+
+    with pytest.raises(FailedHealthCheck, match="smallest natural"):
+        test()
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "array", "items": OBJECT_WITH_ID, "minItems": 100},
+        {"type": "array", "items": OBJECT_WITH_ID, "minItems": 100, "uniqueItems": True},
+        {"type": "object", "additionalProperties": OBJECT_WITH_ID, "minProperties": 100},
+    ],
+    ids=["repeated", "unique", "properties"],
+)
+def test_canonical_long_list_items_are_edited_independently(schema):
+    setup()
+    first, second = generate_many(
+        _canonical_strategy(schema, GenerationConfig(), jsonschema_rs.Draft202012Validator), 2
+    )
+    first, second = (list(value.values()) if isinstance(value, dict) else value for value in (first, second))
+    for item in first:
+        item["edited"] = True
+    assert not any("edited" in item for item in second)
+    assert len({id(item) for item in first}) == len(first)
+
+
+def test_canonical_long_lists_vary_between_values():
+    setup()
+    schema = {"type": "array", "items": {"type": "integer"}, "uniqueItems": True, "minItems": 100}
+    values = generate_many(_canonical_strategy(schema, GenerationConfig(), jsonschema_rs.Draft202012Validator), 10)
+    assert len({frozenset(value) for value in values}) > 5
+    assert len({len(value) for value in values}) > 1
+
+
+def test_canonical_long_lists_hold_varied_items():
+    setup()
+    schema = {"type": "array", "items": {"type": "string"}, "minItems": 1000}
+    values = generate_many(_canonical_strategy(schema, GenerationConfig(), jsonschema_rs.Draft202012Validator), 40)
+    assert median(len(set(value)) for value in values) > 20
 
 
 def test_canonical_array_min_contains_beyond_what_hypothesis_draws():
