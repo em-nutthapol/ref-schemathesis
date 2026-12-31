@@ -22,6 +22,7 @@ def _context(custom_formats):
         custom_formats=custom_formats,
         validator_cls=Draft202012Validator,
         update_pattern=update_quantifier,
+        last_to_first=True,
     )
 
 

@@ -52,6 +52,7 @@ CaseCandidate = tuple[CoverageScenario, str, str | None, "JsonValue", "JsonValue
 def iter_coverage_cases(
     operation: APIOperation, modes: list[GenerationMode], generation: GenerationConfig
 ) -> Iterator[Case]:
+    """At most `MAX_CASES` cases in the order to send them, the default request first."""
     if GenerationMode.POSITIVE not in modes:
         return
     root = operation.definition.raw.input_type

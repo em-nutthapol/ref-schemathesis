@@ -25,10 +25,8 @@ from schemathesis.engine.run.unit._scenario import finish_scenario, iter_closing
 from schemathesis.generation.drivers import GenerationProblems
 from schemathesis.generation.hypothesis.reporting import ignore_hypothesis_output
 from schemathesis.generation.meta import (
-    MEDIA_TYPE_PROBES,
     CoverageScenario,
     coverage_scenario,
-    order_for_lifo_execution,
 )
 
 if TYPE_CHECKING:
@@ -70,28 +68,31 @@ class HeldBackCases:
         return iter(self.cases)
 
 
-def _send_order(generator: CaseGenerator, ctx: EngineContext) -> Iterator[Case]:
-    """Buffer every generated case and yield them in the LIFO order of Hypothesis `Phase.explicit`."""
+def _examples_to_send(generator: CaseGenerator, ctx: EngineContext) -> Iterator[Case]:
+    """Yield every example in the LIFO order of Hypothesis `Phase.explicit`."""
     # Matching that order keeps engine output equal to the pytest path.
-    return reversed(order_for_lifo_execution(_collect_within_budget(generator, ctx)))
+    return reversed(_collect_within_budget(generator, ctx))
 
 
-def _cases_to_send(generator: CaseGenerator, ctx: EngineContext, held_back: list[Case]) -> Iterator[Case]:
-    """Yield the cases to send now, Content-Type probes after the rest.
+def _coverage_cases_to_send(generator: CaseGenerator, ctx: EngineContext, held_back: list[Case]) -> Iterator[Case]:
+    """Yield the coverage cases to send now.
 
     Cases a server may not survive go to `held_back` instead, so they cannot cut off the cases of other operations.
     """
     holds_back = not isinstance(generator, HeldBackCases)
-    probes: list[Case] = []
-    for case in _send_order(generator, ctx):
-        scenario = coverage_scenario(case)
-        if holds_back and scenario is CoverageScenario.OVERSIZED_STRING:
+    used_up_by_requests = False
+    for case in generator:
+        used_up_by_generation = not used_up_by_requests and ctx.is_operation_slice_expired
+        if used_up_by_generation:
+            # The case already paid for still gets sent.
+            ctx.clear_operation_slice()
+        if holds_back and coverage_scenario(case) is CoverageScenario.OVERSIZED_STRING:
             held_back.append(case)
-        elif scenario in MEDIA_TYPE_PROBES:
-            probes.append(case)
         else:
             yield case
-    yield from probes
+        if used_up_by_generation:
+            return
+        used_up_by_requests = ctx.is_operation_slice_expired
 
 
 def run_driver(
@@ -120,10 +121,15 @@ def run_driver(
         # Silence Hypothesis stderr chatter so it doesn't leak into the engine's event stream.
         with ignore_hypothesis_output():
             held_back: list[Case] = []
-            for case in _cases_to_send(generator, ctx, held_back):
+            if phase == PhaseName.COVERAGE:
+                cases = _coverage_cases_to_send(generator, ctx, held_back)
+            else:
+                cases = _examples_to_send(generator, ctx)
+            for case in cases:
                 # Read the stop reason once: a second clock read could pass the deadline and fake an interrupt.
                 raise_if_stopped(ctx.stop_reason)
-                # Cases are generated before any is sent, so what earlier responses taught about auth is applied here.
+                # Examples and held-back cases are generated before any is sent, so what earlier responses taught
+                # about auth is applied here.
                 set_learned_on_case(case)
                 switch_to_assigned_user(case)
                 any_case_ran = True
@@ -135,8 +141,6 @@ def run_driver(
                     continue
             # A scenario cut short drops them, like any other case it never reached.
             if held_back:
-                # Their own run reorders them like fresh cases; undo the reordering they already went through.
-                held_back.reverse()
                 ctx.held_back_cases[operation.label] = held_back
     except (FailureGroup, Failure):
         status = Status.FAILURE

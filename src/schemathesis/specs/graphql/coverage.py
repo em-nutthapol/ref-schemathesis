@@ -91,7 +91,10 @@ class ScalarLiterals:
 def iter_coverage_cases(
     operation: APIOperation, schema: graphql.GraphQLSchema, modes: list[GenerationMode], shared: set[Hashable]
 ) -> Iterator[Case]:
-    """Coverage cases for one operation; `shared` holds cases other operations already sent."""
+    """Coverage cases for one operation in the order to send them: the valid request first.
+
+    `shared` holds cases other operations already sent.
+    """
     definition = cast("GraphQLOperationDefinition", operation.definition)
     field = definition.raw
     scalars = ScalarLiterals()

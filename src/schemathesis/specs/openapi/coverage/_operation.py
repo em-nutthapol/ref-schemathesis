@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, TypeGuard, cast
 import jsonschema_rs
 from requests.structures import CaseInsensitiveDict
 
-from schemathesis.core import NOT_SET, NotSet, media_types
+from schemathesis.core import NOT_SET, media_types
 from schemathesis.core.errors import InvalidSchema, MalformedMediaType
 from schemathesis.core.jsonschema import (
     BUNDLE_STORAGE_KEY,
@@ -63,6 +63,7 @@ from schemathesis.specs.openapi.coverage._schema import (
     CoverageContext,
     CoverageValue,
     HashSet,
+    _to_hashable_key,
     _to_hashable_key_with_json_parts,
     cover_schema_iter,
     drop_negatives_any_draft_accepts,
@@ -528,15 +529,6 @@ def _wire_kwargs(case: Case) -> dict[str, Any]:
     return kwargs
 
 
-def _put_back(
-    first: CoverageValue, rest: Generator[CoverageValue, None, None] | None = None
-) -> Generator[CoverageValue, None, None]:
-    """Hand a value back to the front of the generator it came off."""
-    yield first
-    if rest is not None:
-        yield from rest
-
-
 def _dedup_key(kwargs: dict[str, Any]) -> dict[str, Any]:
     """Key cases by the request they send, not by the value that produced it."""
     query = kwargs.get("query")
@@ -839,6 +831,7 @@ def _coverage_context(
     is_required: bool,
     media_type: tuple[str, str] | None = None,
     describes_whole_location: bool = False,
+    last_to_first: bool = True,
 ) -> CoverageContext:
     is_xml = media_type is not None and media_types.is_xml_parts(media_type)
     return CoverageContext(
@@ -856,6 +849,7 @@ def _coverage_context(
         alphabet=alphabet_for(location, run.generation_config, is_xml=is_xml),
         allow_extra_parameters=run.generation_config.allow_extra_parameters,
         describes_whole_location=describes_whole_location,
+        last_to_first=last_to_first,
     )
 
 
@@ -874,9 +868,15 @@ def _first_positive_value(
     is_required: bool,
     media_type: tuple[str, str] | None = None,
 ) -> CoverageValue | None:
-    """The first value the positive coverage walk yields, or None when the schema accepts none."""
+    """The first valid value in schema order, or None when the schema accepts none."""
     context = _coverage_context(
-        run, schema, location, [GenerationMode.POSITIVE], is_required=is_required, media_type=media_type
+        run,
+        schema,
+        location,
+        [GenerationMode.POSITIVE],
+        is_required=is_required,
+        media_type=media_type,
+        last_to_first=False,
     )
     return next(_representable_values(context, cover_schema_iter(context, schema)), None)
 
@@ -891,9 +891,9 @@ def _representable_values(
 
 
 def _parameter_values(
-    run: CoverageRun, parameter: OpenApiParameter, schema: JsonSchemaObject
+    run: CoverageRun, parameter: OpenApiParameter, schema: JsonSchemaObject, *, last_to_first: bool
 ) -> Generator[CoverageValue, None, None]:
-    """Values of one parameter, valid ones first."""
+    """Values of one parameter in schema order, which starts with valid ones, or backwards."""
     declared = parameter.without_default_type(schema)
     if declared is schema:
         walks = [(schema, run.generation_modes)]
@@ -904,7 +904,7 @@ def _parameter_values(
             for walked, mode in ((schema, GenerationMode.POSITIVE), (declared, GenerationMode.NEGATIVE))
             if mode in run.generation_modes
         ]
-    for walked, modes in walks:
+    for walked, modes in reversed(walks) if last_to_first else walks:
         context = _coverage_context(
             run,
             walked,
@@ -912,8 +912,28 @@ def _parameter_values(
             modes,
             is_required=parameter.is_required,
             media_type=_json_media_type(parameter),
+            last_to_first=last_to_first,
         )
-        yield from _representable_values(context, cover_schema_iter(context, walked))
+        values = _representable_values(context, cover_schema_iter(context, walked))
+        if parameter.wire_bounds:
+            values = _drop_negatives_the_schema_accepts(
+                values, parameter.without_wire_bounds(schema), run.validator_cls
+            )
+        yield from values
+
+
+def _values_beside_template(
+    first: CoverageValue, values: Iterable[CoverageValue], *, needs_any: bool
+) -> Generator[CoverageValue, None, None]:
+    """`values` without the one the template holds, which stays only if a parameter would have no other."""
+    key = _to_hashable_key(first.value)
+    is_alone = True
+    for value in values:
+        if value.generation_mode != first.generation_mode or _to_hashable_key(value.value) != key:
+            is_alone = False
+            yield value
+    if is_alone and needs_any:
+        yield first
 
 
 def _reject_malformed_definition(
@@ -1005,9 +1025,7 @@ def _fill_template_parameters(run: CoverageRun) -> None:
         pool_value = provided_values.get((location, name))
         if pool_value is not None:
             schema = _with_captured_value_first(schema, pool_value, validator_cls)
-        values = _parameter_values(run, parameter, schema)
-        if parameter.wire_bounds:
-            values = _drop_negatives_the_schema_accepts(values, parameter.without_wire_bounds(schema), validator_cls)
+        values = _parameter_values(run, parameter, schema, last_to_first=True)
         if GenerationMode.POSITIVE not in generation_modes and not _is_content_type_header(location, name):
             # Cases aimed at other parts of the request still need a valid value here.
             positive = _first_positive_value(
@@ -1017,7 +1035,8 @@ def _fill_template_parameters(run: CoverageRun) -> None:
                 template.add_parameter(location, name, positive)
                 generators[(location, name)] = values
                 continue
-        value = next(values, NOT_SET)
+        first = next(_parameter_values(run, parameter, schema, last_to_first=False), None)
+        value = first
         # Pin the template's Content-Type to the body media type when CT is declared as an explicit
         # header parameter — otherwise body cases inherit a fuzzed CT (often empty) and ship bodies
         # that downstream tools can't dispatch. CT-mutation variants still flow through the iterator.
@@ -1034,7 +1053,7 @@ def _fill_template_parameters(run: CoverageRun) -> None:
                     scenario=CoverageScenario.VALID_STRING,
                     description="Valid Content-Type pinned to body media type",
                 )
-        if isinstance(value, NotSet):
+        if value is None:
             if location != ParameterLocation.PATH and not parameter.is_required:
                 continue
             if location == ParameterLocation.PATH:
@@ -1067,17 +1086,16 @@ def _fill_template_parameters(run: CoverageRun) -> None:
         )
         if without_positive and not parameter.is_required and location != ParameterLocation.PATH:
             # Left out, so positive cases built from this template stay valid.
-            generators[(location, name)] = _put_back(value, values)
+            generators[(location, name)] = values
             continue
         # The positive case built from this template would be invalid.
         if parameter.is_required and value.generation_mode == GenerationMode.NEGATIVE:
             template.has_unsatisfiable_required_parameter = True
         template.add_parameter(location, name, value)
-        if value.generation_mode == GenerationMode.NEGATIVE:
+        if first is not None:
             # The template's value only ever ships under some other method, so a parameter left with
             # nothing else would go untested under its own.
-            following = next(values, None)
-            values = _put_back(value) if following is None else _put_back(following, values)
+            values = _values_beside_template(first, values, needs_any=value.generation_mode == GenerationMode.NEGATIVE)
         generators[(location, name)] = values
     template.fill_time = instant.elapsed
     template.has_required_body = bool(operation.body and any(b.is_required for b in operation.body))
@@ -1121,14 +1139,28 @@ def _drop_negatives_the_schema_accepts(
         yield value
 
 
-def _body_cases(run: CoverageRun) -> Generator[Case, None, None]:
+@dataclass(slots=True)
+class BodyAlternative:
+    """One media type of the body, and its first value in schema order."""
+
+    media_type: str
+    first: CoverageValue
+    generation_time: float
+    # Values from strategies the user registered, with the content type of each part; they replace the schema's.
+    custom_values: list[tuple[str, dict[str, str] | None, CoverageValue]]
+    schema: JsonSchemaObject
+    is_required: bool
+    # Whether the request with the first value went out before the others.
+    is_first_sent: bool = False
+
+
+def _fill_template_body(run: CoverageRun) -> list[BodyAlternative]:
+    """Give the template its body, and find the alternatives that have values."""
     operation = run.operation
     template = run.template
-    emitter = run.emitter
-    generation_modes = run.generation_modes
     validator_cls = run.validator_cls
     error_feedback = run.error_feedback
-    provided_values = run.provided_values
+    alternatives = []
     for body in operation.body:
         instant = Instant()
 
@@ -1161,23 +1193,9 @@ def _body_cases(run: CoverageRun) -> Generator[Case, None, None]:
                 template.fill_time += elapsed
                 template.body_is_fallback_negative = False
                 template.set_body(first_custom_value, first_media_type, first_content_types)
-            if GenerationMode.POSITIVE in generation_modes:
-                for resolved_media_type, content_types, custom_value in custom_values:
-                    if _is_invalid_positive(template, custom_value):
-                        continue
-                    data = template.with_body(
-                        value=custom_value, media_type=resolved_media_type, multipart_content_types=content_types
-                    )
-                    yield emitter.build(
-                        data,
-                        mode=custom_value.generation_mode,
-                        elapsed=elapsed,
-                        scenario=custom_value.scenario,
-                        description=custom_value.description,
-                        location=custom_value.location,
-                        parameter=resolved_media_type,
-                        parameter_location=ParameterLocation.BODY,
-                    )
+            alternatives.append(
+                BodyAlternative(first_media_type, first_custom_value, elapsed, custom_values, {}, body.is_required)
+            )
             continue
 
         schema = as_object_schema(body.unoptimized_schema)
@@ -1203,19 +1221,17 @@ def _body_cases(run: CoverageRun) -> Generator[Case, None, None]:
             if not schema_is_clone:
                 schema = dict(schema)
             schema["examples"] = examples
-        schema = _with_body_pool_values(schema, provided_values, validator_cls)
+        schema = _with_body_pool_values(schema, run.provided_values, validator_cls)
         try:
             media_type = media_types.parse(body.media_type)
         except MalformedMediaType as exc:
             raise InvalidSchema.from_malformed_media_type(
                 exc, body.media_type, path=operation.path, method=operation.method
             ) from exc
-        body_ctx = _coverage_context(
-            run, schema, ParameterLocation.BODY, generation_modes, is_required=body.is_required, media_type=media_type
+        value = next(
+            _body_values(run, body.media_type, schema, is_required=body.is_required, last_to_first=False), None
         )
-        values = drop_negatives_any_draft_accepts(body_ctx, schema, cover_schema_iter(body_ctx, schema))
-        value = next(values, NOT_SET)
-        if isinstance(value, NotSet):
+        if value is None:
             continue
         if body.is_required:
             template.has_generated_required_body = True
@@ -1240,24 +1256,87 @@ def _body_cases(run: CoverageRun) -> Generator[Case, None, None]:
                 elif body.is_required:
                     template.body_is_fallback_negative = True
                     template.set_body(value, body.media_type)
-        if not _is_invalid_positive(template, value):
-            case = _emit_body_case(run, value, body.media_type, elapsed)
-            # A deduplicated first value skips the rest of this body alternative.
-            if case is None:
+        alternatives.append(BodyAlternative(body.media_type, value, elapsed, [], schema, body.is_required))
+    return alternatives
+
+
+def _body_values(
+    run: CoverageRun, media_type: str, schema: JsonSchemaObject, *, is_required: bool, last_to_first: bool
+) -> Generator[CoverageValue, None, None]:
+    context = _coverage_context(
+        run,
+        schema,
+        ParameterLocation.BODY,
+        run.generation_modes,
+        is_required=is_required,
+        media_type=media_types.parse(media_type),
+        last_to_first=last_to_first,
+    )
+    return drop_negatives_any_draft_accepts(context, schema, cover_schema_iter(context, schema))
+
+
+def _valid_request(run: CoverageRun, alternatives: list[BodyAlternative]) -> Case | None:
+    """The request that every other one changes, with the first body that can be sent."""
+    if GenerationMode.POSITIVE not in run.generation_modes:
+        return None
+    if "body" not in run.template:
+        return _default_positive_case(run)
+    transport = run.operation.schema.transport
+    for alternative in alternatives:
+        if transport.get_first_matching_media_type(alternative.media_type) is None:
+            continue
+        first = alternative.first
+        if first.generation_mode != GenerationMode.POSITIVE or _is_invalid_positive(run.template, first):
+            return None
+        alternative.is_first_sent = True
+        if alternative.custom_values:
+            return _custom_body_case(run, alternative, 0)
+        return _emit_body_case(run, first, alternative.media_type, alternative.generation_time)
+    return None
+
+
+def _body_cases(run: CoverageRun, alternatives: list[BodyAlternative]) -> Generator[Case, None, None]:
+    for alternative in reversed(alternatives):
+        if alternative.custom_values:
+            if GenerationMode.POSITIVE not in run.generation_modes:
                 continue
-            yield case
-        iterator = iter(values)
+            for index in reversed(range(len(alternative.custom_values))):
+                if _is_invalid_positive(run.template, alternative.custom_values[index][2]):
+                    continue
+                if index > 0 or not alternative.is_first_sent:
+                    yield _custom_body_case(run, alternative, index)
+            continue
+        values = _body_values(
+            run,
+            alternative.media_type,
+            alternative.schema,
+            is_required=alternative.is_required,
+            last_to_first=True,
+        )
         while True:
             instant = Instant()
-            try:
-                next_value = next(iterator)
-                if _is_invalid_positive(template, next_value):
-                    continue
-                case = _emit_body_case(run, next_value, body.media_type, instant.elapsed)
-                if case is not None:
-                    yield case
-            except StopIteration:
+            value = next(values, None)
+            if value is None:
                 break
+            if _is_invalid_positive(run.template, value):
+                continue
+            case = _emit_body_case(run, value, alternative.media_type, instant.elapsed)
+            if case is not None:
+                yield case
+
+
+def _custom_body_case(run: CoverageRun, alternative: BodyAlternative, index: int) -> Case:
+    media_type, content_types, value = alternative.custom_values[index]
+    return run.emitter.build(
+        run.template.with_body(value=value, media_type=media_type, multipart_content_types=content_types),
+        mode=value.generation_mode,
+        elapsed=alternative.generation_time,
+        scenario=value.scenario,
+        description=value.description,
+        location=value.location,
+        parameter=media_type,
+        parameter_location=ParameterLocation.BODY,
+    )
 
 
 def _emit_body_case(run: CoverageRun, value: CoverageValue, media_type: str, elapsed: float) -> Case | None:
@@ -1277,29 +1356,24 @@ def _emit_body_case(run: CoverageRun, value: CoverageValue, media_type: str, ela
     )
 
 
-def _default_positive_case(run: CoverageRun) -> Generator[Case, None, None]:
+def _default_positive_case(run: CoverageRun) -> Case | None:
     template = run.template
-    emitter = run.emitter
-    if GenerationMode.POSITIVE not in run.generation_modes or not template.can_emit(GenerationMode.POSITIVE):
-        return
-    data = template.unmodified()
-    case = emitter.emit(
-        data,
+    if not template.can_emit(GenerationMode.POSITIVE):
+        return None
+    return run.emitter.emit(
+        template.unmodified(),
         mode=GenerationMode.POSITIVE,
         elapsed=template.fill_time,
         scenario=CoverageScenario.DEFAULT_POSITIVE_TEST,
         description="Default positive test case",
     )
-    # The first positive request without a body, so nothing sent earlier can repeat it.
-    assert case is not None
-    yield case
 
 
 def _parameter_mutations(run: CoverageRun) -> Generator[Case, None, None]:
     template = run.template
     emitter = run.emitter
     generators = run.generators
-    for (location, name), values in generators.items():
+    for (location, name), values in reversed(generators.items()):
         iterator = iter(values)
         # CT-mutation cases test Content-Type validation, not body validation; keeping the
         # template's body would mix the two kinds of cases (matches the missing-CT special-case below).
@@ -1340,17 +1414,15 @@ def _parameter_mutations(run: CoverageRun) -> Generator[Case, None, None]:
                 yield case
 
 
-def _unexpected_method_cases(
+def _take_undeclared_methods(
     run: CoverageRun, unexpected_methods: set[str], unexpected_methods_seen: set[tuple[str, str]] | None
-) -> Generator[Case, None, None]:
+) -> list[str]:
+    """Methods to probe the path with; each `(path, method)` pair runs once across declared operations."""
     operation = run.operation
-    template = run.template
-    emitter = run.emitter
-    sent_path = prepare_path(operation.path, template.unmodified().kwargs.get("path_parameters"))
-    # Path-level: each `(path, method)` pair runs once across declared operations.
-    methods = sorted(unexpected_methods - declared_methods(operation, sent_path))
+    sent_path = prepare_path(operation.path, run.template.unmodified().kwargs.get("path_parameters"))
     filter_set = operation.schema.filter_set
-    for method in methods:
+    methods = []
+    for method in sorted(unexpected_methods - declared_methods(operation, sent_path)):
         # Excluding an operation means "never send this request", even when the schema does not declare it.
         if filter_set.is_explicitly_excluded(replace(operation, method=cast("LowercaseHttpMethod", method), label="")):
             continue
@@ -1359,9 +1431,15 @@ def _unexpected_method_cases(
             if key in unexpected_methods_seen:
                 continue
             unexpected_methods_seen.add(key)
+        methods.append(method)
+    return methods
+
+
+def _undeclared_method_cases(run: CoverageRun, methods: list[str]) -> Generator[Case, None, None]:
+    for method in reversed(methods):
         instant = Instant()
-        data = template.unmodified()
-        yield emitter.build(
+        data = run.template.unmodified()
+        yield run.emitter.build(
             data,
             mode=GenerationMode.NEGATIVE,
             elapsed=instant.elapsed,
@@ -1403,19 +1481,19 @@ def _content_type_probes(run: CoverageRun) -> Generator[Case, None, None]:
 
 def _malformed_headers(operation: APIOperation) -> Generator[tuple[str, str, CoverageScenario, str], None, None]:
     """Name, value, scenario and description of each header probe."""
+    is_xml = any(media_types.is_xml(media_type) for media_type in _response_media_types(operation))
+    value = "text/csv" if is_xml else "application/xml"
+    yield "Accept", value, CoverageScenario.UNSATISFIABLE_ACCEPT, f"Unsatisfiable Accept: {value}"
+    # Frameworks parse `Accept` before any handler runs, so an unparsable one can fail every operation.
+    yield "Accept", ";", CoverageScenario.MALFORMED_ACCEPT, "Malformed Accept: ;"
     name = "Content-Type"
-    scenario = CoverageScenario.MALFORMED_CONTENT_TYPE
-    yield name, "multipart/form-data", scenario, f"Malformed {name}: multipart/form-data without boundary"
-    yield name, ";", scenario, f"Malformed {name}: ;"
     if operation.body:
         is_text = any(body.media_type == "text/plain" for body in operation.body)
         value = "application/xml" if is_text else "text/plain"
         yield name, value, CoverageScenario.UNSUPPORTED_CONTENT_TYPE, f"Unsupported {name}: {value}"
-    # Frameworks parse `Accept` before any handler runs, so an unparsable one can fail every operation.
-    yield "Accept", ";", CoverageScenario.MALFORMED_ACCEPT, "Malformed Accept: ;"
-    is_xml = any(media_types.is_xml(media_type) for media_type in _response_media_types(operation))
-    value = "text/csv" if is_xml else "application/xml"
-    yield "Accept", value, CoverageScenario.UNSATISFIABLE_ACCEPT, f"Unsatisfiable Accept: {value}"
+    scenario = CoverageScenario.MALFORMED_CONTENT_TYPE
+    yield name, ";", scenario, f"Malformed {name}: ;"
+    yield name, "multipart/form-data", scenario, f"Malformed {name}: multipart/form-data without boundary"
 
 
 def _with_header(container: dict[str, Any], name: str, value: str) -> dict[str, Any]:
@@ -1442,7 +1520,7 @@ def _duplicate_query_cases(run: CoverageRun, generate_duplicate_query_parameters
     # as they all will match the original schema and therefore will be considered as positive ones
     if generate_duplicate_query_parameters and operation.query and "query" in template:
         container = template["query"]
-        for parameter in operation.query:
+        for parameter in reversed(operation.query.items):
             if parameter.definition.get("in") == "querystring":
                 # Duplicate parameter semantics don't apply to querystring parameters;
                 # they use content-based serialization, not individual key-value pairs.
@@ -1474,41 +1552,45 @@ def _duplicate_query_cases(run: CoverageRun, generate_duplicate_query_parameters
 def _missing_required_cases(run: CoverageRun) -> Generator[Case, None, None]:
     operation = run.operation
     template = run.template
-    emitter = run.emitter
-    # Generate missing required parameters
-    for parameter in operation.iter_parameters():
-        if (
-            parameter.is_required
-            and parameter.location != ParameterLocation.PATH
-            and (parameter.location, parameter.name) not in run.overridden
-        ):
-            instant = Instant()
-            name = parameter.name
-            location = parameter.location
-            container = template.get(location.container_name, {})
-            data = template.with_location(
-                location=location,
-                value={k: v for k, v in container.items() if k != name},
-                generation_mode=GenerationMode.NEGATIVE,
-            )
-            # For missing Content-Type header test, don't send body
-            if _is_content_type_header(location, name):
-                data = data.without_body()
-
-            case = emitter.emit(
-                data,
-                mode=GenerationMode.NEGATIVE,
-                elapsed=instant.elapsed,
-                scenario=CoverageScenario.MISSING_PARAMETER,
-                description=f"Missing `{name}` at {location.value}",
-                parameter=name,
-                parameter_location=location,
-                dedup=Dedup.NEGATIVE_SET,
-            )
-            if case is not None:
-                yield case
-    if template.has_required_body and not all(_allows_empty_sequence(body) for body in operation.body):
+    required = [
+        parameter
+        for parameter in operation.iter_parameters()
+        if parameter.is_required
+        and parameter.location != ParameterLocation.PATH
+        and (parameter.location, parameter.name) not in run.overridden
+    ]
+    if (
+        template.has_required_body
+        # Leaving out the `Content-Type` parameter leaves out the body too.
+        and not any(_is_content_type_header(parameter.location, parameter.name) for parameter in required)
+        and not all(_allows_empty_sequence(body) for body in operation.body)
+    ):
         yield from _missing_body_case(run)
+    for parameter in reversed(required):
+        instant = Instant()
+        name = parameter.name
+        location = parameter.location
+        container = template.get(location.container_name, {})
+        data = template.with_location(
+            location=location,
+            value={k: v for k, v in container.items() if k != name},
+            generation_mode=GenerationMode.NEGATIVE,
+        )
+        if _is_content_type_header(location, name):
+            data = data.without_body()
+
+        case = run.emitter.emit(
+            data,
+            mode=GenerationMode.NEGATIVE,
+            elapsed=instant.elapsed,
+            scenario=CoverageScenario.MISSING_PARAMETER,
+            description=f"Missing `{name}` at {location.value}",
+            parameter=name,
+            parameter_location=location,
+            dedup=Dedup.NEGATIVE_SET,
+        )
+        if case is not None:
+            yield case
 
 
 def _allows_empty_sequence(body: OpenApiBody) -> bool:
@@ -1551,9 +1633,9 @@ def _schema_to_violate(parameter: OpenApiParameter, valid_value: object) -> Json
 def _container_combinations(run: CoverageRun) -> Generator[Case, None, None]:
     operation = run.operation
     for location, declared_set in [
-        (ParameterLocation.QUERY, operation.query),
-        (ParameterLocation.HEADER, operation.headers),
         (ParameterLocation.COOKIE, operation.cookies),
+        (ParameterLocation.HEADER, operation.headers),
+        (ParameterLocation.QUERY, operation.query),
     ]:
         parameter_set = [parameter for parameter in declared_set if (location, parameter.name) not in run.overridden]
         if parameter_set:
@@ -1620,27 +1702,33 @@ def _location_combinations(
                 more = next(iterator)
             except StopIteration:
                 break
+            if more.scenario == CoverageScenario.OBJECT_MISSING_REQUIRED_PROPERTY:
+                # Leaving out each required parameter has its own cases.
+                continue
             case = make_case(
                 more.value, more.scenario, more.description, GenerationMode.NEGATIVE, instant, more.parameter, dedup
             )
-            # Deduplicate before filtering so even a filtered case blocks a later wire duplicate.
-            if case is None or more.scenario == CoverageScenario.OBJECT_MISSING_REQUIRED_PROPERTY:
-                continue
-            yield case
+            if case is not None:
+                yield case
 
-    # 1. Generate only required properties
-    if required and all_params != required:
-        only_required = {k: v for k, v in base_container.items() if k in required}
-        if emits_positive:
-            yield from positive(only_required, CoverageScenario.OBJECT_ONLY_REQUIRED, "Only required properties")
-        if emits_negative:
-            yield from negative(only_required, Dedup.WIRE_NEGATIVE_SET)
+    # One combination for each size from 2 to N-1 of optional parameters
+    if emits_positive:
+        for size in reversed(range(2, len(sendable_optional))):
+            sent = sendable_optional[:size]
+            container = {k: v for k, v in base_container.items() if k in required or k in sent}
+            yield from positive(
+                container,
+                CoverageScenario.OBJECT_REQUIRED_AND_OPTIONAL,
+                f"All required and {size} optional properties",
+            )
 
-    # 2. Generate combinations with required properties and one optional property
-    for opt_param in optional:
+    # Combinations with required properties and one optional property
+    for opt_param in reversed(optional):
         container = {k: v for k, v in base_container.items() if k in required or k == opt_param}
         if container == base_container:
             continue
+        if emits_negative:
+            yield from negative(container, Dedup.WIRE_REQUEST)
         if emits_positive:
             if opt_param in sendable_optional:
                 scenario = CoverageScenario.OBJECT_REQUIRED_AND_OPTIONAL
@@ -1649,19 +1737,14 @@ def _location_combinations(
                 scenario = CoverageScenario.OBJECT_ONLY_REQUIRED
                 description = "Only required properties"
             yield from positive(container, scenario, description)
-        if emits_negative:
-            yield from negative(container, Dedup.WIRE_REQUEST)
 
-    # 3. Generate one combination for each size from 2 to N-1 of optional parameters
-    if emits_positive:
-        for size in range(2, len(sendable_optional)):
-            sent = sendable_optional[:size]
-            container = {k: v for k, v in base_container.items() if k in required or k in sent}
-            yield from positive(
-                container,
-                CoverageScenario.OBJECT_REQUIRED_AND_OPTIONAL,
-                f"All required and {size} optional properties",
-            )
+    # Only required properties
+    if required and all_params != required:
+        only_required = {k: v for k, v in base_container.items() if k in required}
+        if emits_negative:
+            yield from negative(only_required, Dedup.WIRE_NEGATIVE_SET)
+        if emits_positive:
+            yield from positive(only_required, CoverageScenario.OBJECT_ONLY_REQUIRED, "Only required properties")
 
 
 def _combination_schema(
@@ -1702,6 +1785,11 @@ def iter_coverage_cases(
     session: GenerationSession | None = None,
     overridden: frozenset[tuple[ParameterLocation, str]] = frozenset(),
 ) -> Generator[Case, None, None]:
+    """Cases in the order they are sent: the valid request, then everything else walked from its end, then header probes.
+
+    A failure ends the operation, so the valid request is always sent, and ordinary requests keep reporting failures
+    that every request triggers.
+    """
     generators: dict[tuple[ParameterLocation, str], Generator[CoverageValue, None, None]] = {}
     serializers = operation.get_parameter_serializers()
     template = Template(
@@ -1782,18 +1870,26 @@ def iter_coverage_cases(
         if GenerationMode.NEGATIVE in generation_modes:
             yield from _missing_body_case(run)
         return
-    yield from _body_cases(run)
-    if "body" not in template:
-        yield from _default_positive_case(run)
-    yield from _parameter_mutations(run)
-    if not template.can_emit(GenerationMode.NEGATIVE):
-        # The remaining blocks emit NEGATIVE param-mutation cases (missing/duplicate/etc.)
-        # built off the template body. Combined with a fallback-negative body they would
-        # mix two negatives in one case.
-        return
-    if GenerationMode.NEGATIVE in generation_modes:
-        yield from _unexpected_method_cases(run, unexpected_methods, unexpected_methods_seen)
-        yield from _content_type_probes(run)
-        yield from _duplicate_query_cases(run, generate_duplicate_query_parameters)
+    alternatives = _fill_template_body(run)
+    # The remaining blocks emit NEGATIVE param-mutation cases (missing/duplicate/etc.)
+    # built off the template body. Combined with a fallback-negative body they would
+    # mix two negatives in one case.
+    can_emit_negative = template.can_emit(GenerationMode.NEGATIVE)
+    is_negative = can_emit_negative and GenerationMode.NEGATIVE in generation_modes
+    # The first operation of a path takes these even if a failure ends it before they are sent.
+    undeclared_methods = (
+        _take_undeclared_methods(run, unexpected_methods, unexpected_methods_seen) if is_negative else []
+    )
+    valid = _valid_request(run, alternatives)
+    if valid is not None:
+        yield valid
+    if can_emit_negative:
+        yield from _container_combinations(run)
+    if is_negative:
         yield from _missing_required_cases(run)
-    yield from _container_combinations(run)
+        yield from _duplicate_query_cases(run, generate_duplicate_query_parameters)
+        yield from _undeclared_method_cases(run, undeclared_methods)
+    yield from _parameter_mutations(run)
+    yield from _body_cases(run, alternatives)
+    if is_negative:
+        yield from _content_type_probes(run)

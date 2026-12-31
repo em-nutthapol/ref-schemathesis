@@ -428,10 +428,10 @@ def test_coverage_pool_overlay_dict_value_with_undeclared_keys(ctx):
     cases = iter_cases(schema["/foo"]["POST"], GenerationMode.POSITIVE, extra_data_source=data_source)
     assert [case.body for case in cases] == [
         {"address_id": {"city": "London", "country": "UK"}},
-        {},
-        {"address_id": {"city": "London"}},
-        {"address_id": {}},
         {"address_id": {"city": OVERSIZED, "country": "UK"}},
+        {"address_id": {}},
+        {"address_id": {"city": "London"}},
+        {},
     ]
 
 
@@ -524,13 +524,13 @@ def test_coverage_pool_overlay_prefers_captured_object_over_its_captured_fields(
     billing = {"location_id": 7340001}
     assert [case.body for case in cases] == [
         {"address_id": {"location_id": 5550001}, "billing": billing},
-        {"address_id": {"location_id": 5550001}},
-        {"billing": billing},
-        {},
-        {"address_id": {}, "billing": billing},
-        {"address_id": {"location_id": 2**63}, "billing": billing},
-        {"address_id": {"location_id": 5550001}, "billing": {}},
         {"address_id": {"location_id": 5550001}, "billing": {"location_id": 2**63}},
+        {"address_id": {"location_id": 5550001}, "billing": {}},
+        {"address_id": {"location_id": 2**63}, "billing": billing},
+        {"address_id": {}, "billing": billing},
+        {},
+        {"billing": billing},
+        {"address_id": {"location_id": 5550001}},
     ]
 
 
@@ -543,7 +543,7 @@ def test_coverage_pool_overlay_prefers_captured_object_over_its_captured_fields(
                 "type": "object",
                 "properties": {"shipping": {"$ref": "#/components/schemas/Shipping", "type": "object"}},
             },
-            [{"shipping": {"location_id": 0}}, {}, {"shipping": {}}, {"shipping": {"location_id": 2**63}}],
+            [{"shipping": {"location_id": 0}}, {"shipping": {"location_id": 2**63}}, {"shipping": {}}, {}],
         ),
         (
             "3.0.2",
@@ -553,7 +553,7 @@ def test_coverage_pool_overlay_prefers_captured_object_over_its_captured_fields(
                     "shipping": {"type": "object", "properties": {"location_id": {"type": "integer", "example": 42}}}
                 },
             },
-            [{"shipping": {"location_id": 42}}, {}, {"shipping": {}}, {"shipping": {"location_id": 2**63}}],
+            [{"shipping": {"location_id": 42}}, {"shipping": {"location_id": 2**63}}, {"shipping": {}}, {}],
         ),
     ],
     ids=["ref-with-clashing-sibling", "nested-declared-example"],
@@ -692,7 +692,7 @@ def test_coverage_uses_captured_value_only_when_schema_allows_it(ctx):
 
     cases = iter_cases(schema["/albums/{albumId}"]["GET"], GenerationMode.POSITIVE, extra_data_source=data_source)
 
-    assert [case.path_parameters["albumId"] for case in cases] == ["a", "b", "c"]
+    assert [case.path_parameters["albumId"] for case in cases] == ["a", "c", "b"]
 
 
 ALBUM_IDS = {"albums": {"values": ["not-listed", "b"]}}
@@ -701,14 +701,14 @@ ALBUM_IDS = {"albums": {"values": ["not-listed", "b"]}}
 @pytest.mark.parametrize(
     ("config", "captured", "expected"),
     [
-        ({"dictionaries": ALBUM_IDS, "parameters": {"path.albumId": {"dictionary": "albums"}}}, None, ["b", "a", "c"]),
+        ({"dictionaries": ALBUM_IDS, "parameters": {"path.albumId": {"dictionary": "albums"}}}, None, ["b", "c", "a"]),
         (
             {
                 "dictionaries": ALBUM_IDS,
                 "generation": {"dictionaries": {"string": {"dictionary": "albums", "probability": 1.0}}},
             },
             None,
-            ["a", "b", "c"],
+            ["a", "c", "b"],
         ),
     ],
     ids=["first-valid-entry", "type-wide"],
@@ -731,8 +731,8 @@ def test_coverage_ignores_suggested_values(ctx):
 
     assert [case.path_parameters["albumId"] for case in iter_cases(operation, GenerationMode.POSITIVE)] == [
         "a",
-        "b",
         "c",
+        "b",
     ]
 
 
@@ -995,20 +995,10 @@ def test_coverage_pool_overlay_reaches_every_item_of_whole_drawn_arrays(ctx):
         (case.meta.phase.data.description, [entry["location_id"] for entry in case.body["data"]]) for case in cases
     ] == [
         ("Valid object", [7340001]),
-        ("Object with valid 'data' value: Near-boundary items array", [7340001, 7340001]),
         (
-            "Object with valid 'data' value: Single-item array: Object with valid 'location_id' value: Minimum value",
-            [1],
-        ),
-        (
-            "Object with valid 'data' value: Single-item array: Object with valid 'location_id' value: "
-            "Near-boundary number",
-            [2],
-        ),
-        (
-            "Object with valid 'data' value: Single-item array: Object with valid 'location_id' value: "
-            "Number beyond common integer widths",
-            [2**63],
+            "Object with valid 'data' value: Single-item array: Object with valid 'name' value: "
+            "String longer than common implicit limits",
+            [7340001],
         ),
         (
             "Object with valid 'data' value: Single-item array: Object with valid 'name' value: "
@@ -1016,10 +1006,20 @@ def test_coverage_pool_overlay_reaches_every_item_of_whole_drawn_arrays(ctx):
             [7340001],
         ),
         (
-            "Object with valid 'data' value: Single-item array: Object with valid 'name' value: "
-            "String longer than common implicit limits",
-            [7340001],
+            "Object with valid 'data' value: Single-item array: Object with valid 'location_id' value: "
+            "Number beyond common integer widths",
+            [2**63],
         ),
+        (
+            "Object with valid 'data' value: Single-item array: Object with valid 'location_id' value: "
+            "Near-boundary number",
+            [2],
+        ),
+        (
+            "Object with valid 'data' value: Single-item array: Object with valid 'location_id' value: Minimum value",
+            [1],
+        ),
+        ("Object with valid 'data' value: Near-boundary items array", [7340001, 7340001]),
     ]
 
 

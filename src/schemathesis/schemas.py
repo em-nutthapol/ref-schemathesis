@@ -716,6 +716,7 @@ class BaseSchema(Mapping):
         error_feedback: ErrorFeedbackStore | None = None,
         session: GenerationSession | None = None,
     ) -> Iterator[Case]:
+        """Coverage cases for `operation` in the order to send them."""
         raise NotImplementedError
 
     def revalidate_case_metadata(self, case: Case) -> None:

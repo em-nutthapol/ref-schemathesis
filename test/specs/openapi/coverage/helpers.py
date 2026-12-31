@@ -132,17 +132,14 @@ def collect_coverage_cases(ctx, body_schema, positive=False, version="3.0.2"):
 
 def iter_cases(operation, *generation_modes, extra_data_source=None, error_feedback=None):
     disable_coverage_extras(operation)
-    return [
-        case
-        for case in operation.schema.iter_coverage_cases(
-            operation,
-            generation_modes=list(generation_modes),
-            generation_config=operation.schema.config.generation,
-            extra_data_source=extra_data_source,
-            error_feedback=error_feedback,
-        )
-        if case.meta.phase.data.scenario not in MEDIA_TYPE_PROBES
-    ]
+    cases = operation.schema.iter_coverage_cases(
+        operation,
+        generation_modes=list(generation_modes),
+        generation_config=operation.schema.config.generation,
+        extra_data_source=extra_data_source,
+        error_feedback=error_feedback,
+    )
+    return [case for case in cases if case.meta.phase.data.scenario not in MEDIA_TYPE_PROBES]
 
 
 def generate_hooked_cases(operation, generation_mode):

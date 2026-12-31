@@ -34,6 +34,8 @@ from schemathesis.core.failures import AcceptedNegativeData, AcceptServerError, 
 from schemathesis.core.file_samples import FILE_SAMPLES, file_extension
 from schemathesis.core.parameters import LOCATION_TO_CONTAINER, ParameterLocation
 from schemathesis.generation.coverage import GenerationSession
+from schemathesis.generation.drivers import build_coverage_generator
+from schemathesis.generation.feedback import FeedbackSources
 from schemathesis.generation.meta import (
     MEDIA_TYPE_PROBES,
     REQUEST_SHAPE_PROBES,
@@ -41,6 +43,7 @@ from schemathesis.generation.meta import (
     CoverageScenario,
     TestPhase,
 )
+from schemathesis.generation.overrides import Override
 from schemathesis.openapi.checks import RejectedPositiveData
 from schemathesis.specs.openapi.checks import negative_data_rejection, positive_data_acceptance
 from schemathesis.specs.openapi.coverage._schema import OVERSIZED_STRING_LENGTH
@@ -1070,22 +1073,22 @@ def test_mixed_type_keyword(ctx):
         schema,
         [
             {
+                "query": {"key": ["AAA"]},
+            },
+            {
                 "query": {"key": [["null", "null"]]},
             },
             {
-                "query": {"key": "AAA"},
+                "query": {"key": ["null"]},
             },
             {
-                "query": {"key": "null"},
+                "query": {"key": ["true"]},
             },
             {
-                "query": {"key": "true"},
+                "query": {"key": ["0.5"]},
             },
             {
-                "query": {"key": "0.5"},
-            },
-            {
-                "query": {"key": "0"},
+                "query": {"key": ["0"]},
             },
         ],
     )
@@ -2258,11 +2261,11 @@ def test_query_without_constraints_negative(ctx):
             [
                 "http://127.0.0.1/foo?q=",
                 "http://127.0.0.1/foo?q=%5B%22null%22%2C+%22null%22%5D",
-                "http://127.0.0.1/foo?q=AAA",
                 "http://127.0.0.1/foo?q=null",
                 "http://127.0.0.1/foo?q=true",
                 "http://127.0.0.1/foo?q=0.5",
                 "http://127.0.0.1/foo?q=0",
+                "http://127.0.0.1/foo?q=AAA",
             ],
         ],
     ],
@@ -2308,8 +2311,8 @@ def test_optional_null_query_parameter_is_omitted(ctx):
     )
     assert [case.query for case in iter_cases(operation, GenerationMode.POSITIVE)] == [
         {"limit": "0"},
-        {"limit": "9223372036854775808"},
         {},
+        {"limit": "9223372036854775808"},
     ]
 
 
@@ -2322,8 +2325,8 @@ def test_required_null_query_parameter_is_sent(ctx):
     )
     assert [case.query for case in iter_cases(operation, GenerationMode.POSITIVE)] == [
         {"limit": "0"},
-        {"limit": "9223372036854775808"},
         {"limit": "null"},
+        {"limit": "9223372036854775808"},
     ]
 
 
@@ -2339,20 +2342,20 @@ def test_optional_null_query_parameter_is_omitted_beside_negative_sibling(ctx):
     )
     assert [(case.meta.phase.data.description, case.query) for case in iter_cases(operation, *GenerationMode)] == [
         ("Default positive test case", {"q1": "1"}),
-        ("Incorrect type", {"q1": "0.5"}),
-        ("Incorrect type", {"q1": "true"}),
-        ("Incorrect type", {"q1": "null"}),
-        ("Incorrect type", {"q1": "AAA"}),
-        ("Incorrect type", {"q1": ["null", "null"]}),
-        ("Incorrect type", {"q1": ""}),
-        ("Invalid enum value", {"q1": "-58800"}),
-        ("Incorrect type", {"q1": "1", "q2": "0.5"}),
-        ("Incorrect type", {"q1": "1", "q2": "true"}),
-        ("Incorrect type", {"q1": "1", "q2": "AAA"}),
-        ("Invalid enum value", {"q1": "1", "q2": "-58800"}),
-        ("Incorrect type", {"q1": "1", "q2": "0"}),
-        ("Missing `q1` at query", {}),
         ("Object with unexpected properties", {"q1": "1", "x-schemathesis-unknown-property": "42"}),
+        ("q1: Invalid enum value", {"q1": "-58800"}),
+        ("q1: Incorrect type", {"q1": ""}),
+        ("q1: Incorrect type", {"q1": ["null", "null"]}),
+        ("q1: Incorrect type", {"q1": "AAA"}),
+        ("q1: Incorrect type", {"q1": "null"}),
+        ("q1: Incorrect type", {"q1": "true"}),
+        ("q1: Incorrect type", {"q1": "0.5"}),
+        ("Missing `q1` at query", {}),
+        ("Incorrect type", {"q1": "1", "q2": "AAA"}),
+        ("Incorrect type", {"q1": "1", "q2": "true"}),
+        ("Incorrect type", {"q1": "1", "q2": "0.5"}),
+        ("Incorrect type", {"q1": "1", "q2": "0"}),
+        ("Invalid enum value", {"q1": "1", "q2": "-58800"}),
     ]
 
 
@@ -2376,8 +2379,8 @@ def test_json_content_parameter_keeps_nested_types(ctx, location, media_type):
     container = LOCATION_TO_CONTAINER[location]
     assert [getattr(case, container) for case in iter_cases(operation, GenerationMode.POSITIVE)] == [
         {"X-F": '{"a": 0, "b": false}'},
-        {"X-F": '{"a": 9223372036854775808, "b": false}'},
         {"X-F": '{"a": 0, "b": true}'},
+        {"X-F": '{"a": 9223372036854775808, "b": false}'},
     ]
     negatives = [
         json.loads(getattr(case, container)["X-F"])
@@ -2385,25 +2388,25 @@ def test_json_content_parameter_keeps_nested_types(ctx, location, media_type):
         if getattr(case, container)
     ]
     assert negatives == [
-        0,
-        False,
-        None,
-        "AAA",
-        [None, None],
-        {"a": AnyNumber(), "b": False},
-        {"a": False, "b": False},
-        {"a": None, "b": False},
-        {"a": "AAA", "b": False},
-        {"a": [None, None], "b": False},
-        {"a": {}, "b": False},
-        {"a": 0, "b": 0},
-        {"a": 0, "b": None},
-        {"a": 0, "b": "AAA"},
-        {"a": 0, "b": [None, None]},
-        {"a": 0, "b": {}},
-        {"b": False},
-        {"a": 0},
         {"a": 0, "b": False, "x-schemathesis-unknown-property": 42},
+        {"a": 0},
+        {"b": False},
+        {"a": 0, "b": {}},
+        {"a": 0, "b": [None, None]},
+        {"a": 0, "b": "AAA"},
+        {"a": 0, "b": None},
+        {"a": 0, "b": 0},
+        {"a": {}, "b": False},
+        {"a": [None, None], "b": False},
+        {"a": "AAA", "b": False},
+        {"a": None, "b": False},
+        {"a": False, "b": False},
+        {"a": AnyNumber(), "b": False},
+        [None, None],
+        "AAA",
+        None,
+        False,
+        0,
     ]
 
 
@@ -2554,13 +2557,10 @@ def test_content_type_probes(ctx):
         {"type": "object"},
         parameters=[ctx.openapi.parameter("header", "X-Key", {"type": "string", "enum": ["k"]})],
     )
-    probes = [
-        case
-        for case in operation.schema.iter_coverage_cases(
-            operation, generation_modes=ALL_MODES, generation_config=operation.schema.config.generation
-        )
-        if case.meta.phase.data.scenario in MEDIA_TYPE_PROBES
-    ]
+    cases = operation.schema.iter_coverage_cases(
+        operation, generation_modes=ALL_MODES, generation_config=operation.schema.config.generation
+    )
+    probes = [case for case in cases if case.meta.phase.data.scenario in MEDIA_TYPE_PROBES]
     assert [
         (
             data.scenario,
@@ -2577,35 +2577,13 @@ def test_content_type_probes(ctx):
         for data in [case.meta.phase.data]
     ] == [
         (
-            CoverageScenario.MALFORMED_CONTENT_TYPE,
-            "Malformed Content-Type: multipart/form-data without boundary",
+            CoverageScenario.UNSATISFIABLE_ACCEPT,
+            "Unsatisfiable Accept: application/xml",
             "/",
-            "Content-Type",
+            "Accept",
             ParameterLocation.HEADER,
-            {"X-Key": "k", "Content-Type": "multipart/form-data"},
-            {ParameterLocation.HEADER: {"X-Key": "k", "Content-Type": "multipart/form-data"}},
-            {},
-            "application/json",
-        ),
-        (
-            CoverageScenario.MALFORMED_CONTENT_TYPE,
-            "Malformed Content-Type: ;",
-            "/",
-            "Content-Type",
-            ParameterLocation.HEADER,
-            {"X-Key": "k", "Content-Type": ";"},
-            {ParameterLocation.HEADER: {"X-Key": "k", "Content-Type": ";"}},
-            {},
-            "application/json",
-        ),
-        (
-            CoverageScenario.UNSUPPORTED_CONTENT_TYPE,
-            "Unsupported Content-Type: text/plain",
-            "/",
-            "Content-Type",
-            ParameterLocation.HEADER,
-            {"X-Key": "k", "Content-Type": "text/plain"},
-            {ParameterLocation.HEADER: {"X-Key": "k", "Content-Type": "text/plain"}},
+            {"X-Key": "k", "Accept": "application/xml"},
+            {ParameterLocation.HEADER: {"X-Key": "k", "Accept": "application/xml"}},
             {},
             "application/json",
         ),
@@ -2621,13 +2599,35 @@ def test_content_type_probes(ctx):
             "application/json",
         ),
         (
-            CoverageScenario.UNSATISFIABLE_ACCEPT,
-            "Unsatisfiable Accept: application/xml",
+            CoverageScenario.UNSUPPORTED_CONTENT_TYPE,
+            "Unsupported Content-Type: text/plain",
             "/",
-            "Accept",
+            "Content-Type",
             ParameterLocation.HEADER,
-            {"X-Key": "k", "Accept": "application/xml"},
-            {ParameterLocation.HEADER: {"X-Key": "k", "Accept": "application/xml"}},
+            {"X-Key": "k", "Content-Type": "text/plain"},
+            {ParameterLocation.HEADER: {"X-Key": "k", "Content-Type": "text/plain"}},
+            {},
+            "application/json",
+        ),
+        (
+            CoverageScenario.MALFORMED_CONTENT_TYPE,
+            "Malformed Content-Type: ;",
+            "/",
+            "Content-Type",
+            ParameterLocation.HEADER,
+            {"X-Key": "k", "Content-Type": ";"},
+            {ParameterLocation.HEADER: {"X-Key": "k", "Content-Type": ";"}},
+            {},
+            "application/json",
+        ),
+        (
+            CoverageScenario.MALFORMED_CONTENT_TYPE,
+            "Malformed Content-Type: multipart/form-data without boundary",
+            "/",
+            "Content-Type",
+            ParameterLocation.HEADER,
+            {"X-Key": "k", "Content-Type": "multipart/form-data"},
+            {ParameterLocation.HEADER: {"X-Key": "k", "Content-Type": "multipart/form-data"}},
             {},
             "application/json",
         ),
@@ -2673,13 +2673,13 @@ def test_negative_only_cases_keep_other_locations_valid(ctx):
         for case in scenario_cases(iter_cases(operation, negative), CoverageScenario.MISSING_PARAMETER)
     ] == [
         (
-            "Missing `X-Key` at header",
+            "Missing request body",
             {"q": "1"},
-            {},
+            {"X-Key": "k"},
             {
-                ParameterLocation.HEADER: ComponentInfo(mode=negative),
+                ParameterLocation.HEADER: ComponentInfo(mode=positive),
                 ParameterLocation.QUERY: ComponentInfo(mode=positive),
-                ParameterLocation.BODY: ComponentInfo(mode=positive),
+                ParameterLocation.BODY: ComponentInfo(mode=negative),
             },
         ),
         (
@@ -2693,13 +2693,13 @@ def test_negative_only_cases_keep_other_locations_valid(ctx):
             },
         ),
         (
-            "Missing request body",
+            "Missing `X-Key` at header",
             {"q": "1"},
-            {"X-Key": "k"},
+            {},
             {
-                ParameterLocation.HEADER: ComponentInfo(mode=positive),
+                ParameterLocation.HEADER: ComponentInfo(mode=negative),
                 ParameterLocation.QUERY: ComponentInfo(mode=positive),
-                ParameterLocation.BODY: ComponentInfo(mode=negative),
+                ParameterLocation.BODY: ComponentInfo(mode=positive),
             },
         ),
     ]
@@ -3763,6 +3763,40 @@ def test_positive_parameter_cases_use_the_body_alternative_that_has_values(ctx):
     } == {(media_type, "json"), (media_type, "jsonp")}
 
 
+def test_valid_request_goes_first_when_the_first_media_type_cannot_be_sent(ctx):
+    schema = {"type": "integer", "enum": [1]}
+    operation = build_operation(
+        ctx,
+        request_body={
+            "required": True,
+            "content": {"application/x-unregistered": {"schema": schema}, "application/json": {"schema": schema}},
+        },
+        parameters=[ctx.openapi.parameter("query", "format", {"type": "string", "enum": ["json", "jsonp"]})],
+    )
+    first, *_ = build_coverage_generator(
+        operation.schema.config, operation, override=Override(), feedback=FeedbackSources(), session=GenerationSession()
+    )
+    assert (first.media_type, first.body, first.query) == ("application/json", 1, {"format": "json"})
+
+
+def test_undeclared_methods_go_last_when_no_media_type_can_be_sent(ctx):
+    operation = build_operation(
+        ctx, request_body={"required": True, "content": {"application/x-unregistered": {"schema": {"type": "integer"}}}}
+    )
+    methods = [
+        case.method
+        for case in build_coverage_generator(
+            operation.schema.config,
+            operation,
+            override=Override(),
+            feedback=FeedbackSources(),
+            session=GenerationSession(),
+        )
+    ]
+    assert methods[0] == "POST"
+    assert "POST" not in methods[1:]
+
+
 def test_parameter_mutation_cases_do_not_inherit_negative_body(ctx):
     # When positive body coverage yields nothing (the body schema combines `allOf` with
     # readOnly properties, so template inflation requires fields rewritten to `{"not": {}}`),
@@ -4075,9 +4109,9 @@ def test_positive_binary_length_boundaries_are_distinct_requests(ctx):
         if case.meta.phase.data.scenario == CoverageScenario.VALID_OBJECT
     ] == [
         ("Valid object", 2),
-        ("Object with valid 'f' value: Near-boundary length string", 3),
-        ("Object with valid 'f' value: Maximum length string", 10),
         ("Object with valid 'f' value: Near-boundary length string", 9),
+        ("Object with valid 'f' value: Maximum length string", 10),
+        ("Object with valid 'f' value: Near-boundary length string", 3),
     ]
 
 
@@ -4111,7 +4145,7 @@ def test_negative_min_properties_on_string_body_not_repeated(ctx, app_runner):
     raw_schema = build_schema(ctx, body={"type": "string", "minProperties": 1})
     cases = coverage_phase_cases(ctx, app_runner, raw_schema, GenerationMode.NEGATIVE)
     assert described_bodies(cases) == [
-        ("Incorrect type", {}),
+        ("Object with fewer properties than allowed by minProperties", {}),
         ("Incorrect type", [None, None]),
         ("Incorrect type", None),
         ("Incorrect type", False),
@@ -4671,7 +4705,7 @@ def test_xml_null_is_negative_only_if_its_empty_form_is_invalid(ctx, definition,
 @pytest.mark.parametrize(
     ("name_schema", "lengths"),
     [
-        ({"type": "string", "minLength": 2}, [2, 3, OVERSIZED_STRING_LENGTH]),
+        ({"type": "string", "minLength": 2}, [2, OVERSIZED_STRING_LENGTH, 3]),
         ({"type": "string", "maxLength": 1}, [1]),
         ({"type": "string", "maxLength": 0}, [0]),
         ({"type": "string", "enum": ["", "a"]}, [0, 1]),
@@ -6112,7 +6146,7 @@ def test_coverage_negative_string_above_max_length_invalid_when_pattern_quantifi
         ({}, [{"a": 0}, {"a": 2**63}], CoverageScenario.VALID_OBJECT),
         ({"example": 42, "examples": ["nope"], "default": 42}, [{"a": 0}, {"a": 2**63}], CoverageScenario.VALID_OBJECT),
         ({"examples": ["nope", {"a": 3}, 42]}, [{"a": 3}, {"a": 2**63}], CoverageScenario.EXAMPLE_VALUE),
-        ({"example": 42, "default": {"a": 3}}, [{"a": 3}, {"a": 0}, {"a": 2**63}], CoverageScenario.DEFAULT_VALUE),
+        ({"example": 42, "default": {"a": 3}}, [{"a": 3}, {"a": 2**63}, {"a": 0}], CoverageScenario.DEFAULT_VALUE),
         ({"example": {"a": 3}, "default": "oops"}, [{"a": 3}, {"a": 2**63}], CoverageScenario.EXAMPLE_VALUE),
     ],
 )
@@ -6697,7 +6731,7 @@ def test_coverage_form_array_property_skips_scalars_sent_like_a_valid_one_item_a
         components={"schemas": {"Integers": {"allOf": [{"type": "array", "items": {"type": "integer"}}]}}},
     )
 
-    assert _negative_scalar_values(operation, "f") == [0.5, True, "AAA"]
+    assert _negative_scalar_values(operation, "f") == ["AAA", True, 0.5]
 
 
 def test_coverage_form_string_array_property_skips_scalars_sent_like_a_valid_one_item_array(ctx):
@@ -6722,20 +6756,38 @@ def test_undeclared_method_probes_dedup_across_operations(ctx):
     )
     unexpected_methods = {"options", "patch", "trace", "query"}
     schema.config.phases.coverage.unexpected_methods = unexpected_methods
+    schema.config.generation.update(modes=[GenerationMode.NEGATIVE])
 
     seen: list[tuple[str, str]] = []
     session = GenerationSession()
     for declared in ("GET", "POST", "PUT", "DELETE"):
-        for case in schema.iter_coverage_cases(
+        for case in build_coverage_generator(
+            schema.config,
             schema["/items"][declared],
-            generation_modes=[GenerationMode.NEGATIVE],
-            generation_config=schema.config.generation,
+            override=Override(),
+            feedback=FeedbackSources(),
             session=session,
         ):
             if case.meta.phase.data.scenario == CoverageScenario.UNSPECIFIED_HTTP_METHOD:
                 seen.append((case.operation.path, case.method))
 
     assert sorted(seen) == sorted([("/items", method.upper()) for method in unexpected_methods])
+
+
+def test_undeclared_method_probes_belong_to_the_first_operation_of_the_path(ctx):
+    # A probe often fails, which would end the next operation before its own cases.
+    schema = ctx.openapi.load_schema(
+        {"/items": {method: {"responses": {"200": {"description": "OK"}}} for method in ("post", "get")}}
+    )
+    session = GenerationSession()
+    stopped, following = (
+        build_coverage_generator(
+            schema.config, schema["/items"][method], override=Override(), feedback=FeedbackSources(), session=session
+        )
+        for method in ("POST", "GET")
+    )
+    assert next(iter(stopped)).method == "POST"
+    assert {case.method for case in following} == {"GET"}
 
 
 def test_wildcard_consumes_picks_concrete_media_type(ctx):
@@ -7076,10 +7128,10 @@ def test_discriminator_default_mapping_positive_covers_unmapped_tag(ctx):
     bodies = _discriminator_positive_bodies(_pets_with_default_mapping(ctx))
     assert bodies == [
         {"meows": False, "petType": "cat"},
-        {"meows": True, "petType": "cat"},
-        {"petType": ""},
-        {"petType": OVERSIZED},
         {"petType": "AAA"},
+        {"petType": OVERSIZED},
+        {"petType": ""},
+        {"meows": True, "petType": "cat"},
     ]
 
 
@@ -7275,9 +7327,9 @@ def test_two_object_query_parameters_yield_no_duplicate_requests(ctx):
     )
     assert [case.query for case in iter_cases(operation, *GenerationMode)] == [
         {},
-        {"filter": ""},
-        {"sort_by": ""},
         {"x-schemathesis-unknown-property": "42"},
+        {"sort_by": ""},
+        {"filter": ""},
     ]
 
 
@@ -7299,13 +7351,13 @@ def test_array_query_parameter_yields_no_duplicate_requests(ctx):
     )
     assert [case.query for case in iter_cases(operation, *GenerationMode)] == [
         {"ids": ["0"]},
-        {"ids": []},
-        {"ids": ["9223372036854775808"]},
-        {"ids": "0.5"},
-        {"ids": "true"},
-        {"ids": "null"},
-        {"ids": "AAA"},
         {"ids": [["null", "null"]]},
+        {"ids": ["AAA"]},
+        {"ids": ["null"]},
+        {"ids": ["true"]},
+        {"ids": ["0.5"]},
+        {"ids": ["9223372036854775808"]},
+        {"ids": []},
     ]
 
 
@@ -7322,8 +7374,8 @@ def test_body_and_parameter_cases_yield_no_duplicate_requests(ctx):
     )
     assert [(dict(case.headers), case.body) for case in iter_cases(operation, GenerationMode.POSITIVE)] == [
         ({"X-Key": ""}, {"name": "app"}),
-        ({"X-Key": ""}, {"name": OVERSIZED}),
         ({"X-Key": "null"}, {"name": "app"}),
+        ({"X-Key": ""}, {"name": OVERSIZED}),
     ]
 
 
@@ -7843,35 +7895,35 @@ def test_combination_cases_deduplicate_repeated_requests(ctx):
     ]
     assert stream == [
         ("default_positive_test", "positive", None, {"x-token": "secret", "X-Other": "other"}),
-        ("incorrect_type", "negative", "x-token", {"x-token": "0", "X-Other": "other"}),
-        ("incorrect_type", "negative", "x-token", {"x-token": "0.5", "X-Other": "other"}),
-        ("incorrect_type", "negative", "x-token", {"x-token": "true", "X-Other": "other"}),
-        ("incorrect_type", "negative", "x-token", {"x-token": "null", "X-Other": "other"}),
-        ("incorrect_type", "negative", "x-token", {"x-token": "null,null", "X-Other": "other"}),
-        ("incorrect_type", "negative", "x-token", {"x-token": "{}", "X-Other": "other"}),
-        ("invalid_enum_value", "negative", "x-token", {"x-token": "AAA", "X-Other": "other"}),
-        ("incorrect_type", "negative", "X-Other", {"x-token": "secret", "X-Other": "0"}),
-        ("incorrect_type", "negative", "X-Other", {"x-token": "secret", "X-Other": "0.5"}),
-        ("incorrect_type", "negative", "X-Other", {"x-token": "secret", "X-Other": "true"}),
-        ("incorrect_type", "negative", "X-Other", {"x-token": "secret", "X-Other": "null"}),
-        ("incorrect_type", "negative", "X-Other", {"x-token": "secret", "X-Other": "null,null"}),
-        ("incorrect_type", "negative", "X-Other", {"x-token": "secret", "X-Other": "{}"}),
-        ("invalid_enum_value", "negative", "X-Other", {"x-token": "secret", "X-Other": "AAA"}),
-        ("missing_parameter", "negative", "x-token", {"X-Other": "other"}),
-        ("object_only_required", "positive", None, {"x-token": "secret"}),
-        ("incorrect_type", "negative", "x-token", {"x-token": "0"}),
-        ("incorrect_type", "negative", "x-token", {"x-token": "0.5"}),
-        ("incorrect_type", "negative", "x-token", {"x-token": "true"}),
-        ("incorrect_type", "negative", "x-token", {"x-token": "null"}),
-        ("incorrect_type", "negative", "x-token", {"x-token": "null,null"}),
-        ("incorrect_type", "negative", "x-token", {"x-token": "{}"}),
-        ("invalid_enum_value", "negative", "x-token", {"x-token": "AAA"}),
         (
             "object_unexpected_properties",
             "negative",
             None,
             {"x-token": "secret", "x-schemathesis-unknown-property": "42"},
         ),
+        ("invalid_enum_value", "negative", "x-token", {"x-token": "AAA"}),
+        ("incorrect_type", "negative", "x-token", {"x-token": "{}"}),
+        ("incorrect_type", "negative", "x-token", {"x-token": "null,null"}),
+        ("incorrect_type", "negative", "x-token", {"x-token": "null"}),
+        ("incorrect_type", "negative", "x-token", {"x-token": "true"}),
+        ("incorrect_type", "negative", "x-token", {"x-token": "0.5"}),
+        ("incorrect_type", "negative", "x-token", {"x-token": "0"}),
+        ("object_only_required", "positive", None, {"x-token": "secret"}),
+        ("missing_parameter", "negative", "x-token", {"X-Other": "other"}),
+        ("invalid_enum_value", "negative", "X-Other", {"x-token": "secret", "X-Other": "AAA"}),
+        ("incorrect_type", "negative", "X-Other", {"x-token": "secret", "X-Other": "{}"}),
+        ("incorrect_type", "negative", "X-Other", {"x-token": "secret", "X-Other": "null,null"}),
+        ("incorrect_type", "negative", "X-Other", {"x-token": "secret", "X-Other": "null"}),
+        ("incorrect_type", "negative", "X-Other", {"x-token": "secret", "X-Other": "true"}),
+        ("incorrect_type", "negative", "X-Other", {"x-token": "secret", "X-Other": "0.5"}),
+        ("incorrect_type", "negative", "X-Other", {"x-token": "secret", "X-Other": "0"}),
+        ("invalid_enum_value", "negative", "x-token", {"x-token": "AAA", "X-Other": "other"}),
+        ("incorrect_type", "negative", "x-token", {"x-token": "{}", "X-Other": "other"}),
+        ("incorrect_type", "negative", "x-token", {"x-token": "null,null", "X-Other": "other"}),
+        ("incorrect_type", "negative", "x-token", {"x-token": "null", "X-Other": "other"}),
+        ("incorrect_type", "negative", "x-token", {"x-token": "true", "X-Other": "other"}),
+        ("incorrect_type", "negative", "x-token", {"x-token": "0.5", "X-Other": "other"}),
+        ("incorrect_type", "negative", "x-token", {"x-token": "0", "X-Other": "other"}),
     ]
 
 
@@ -7920,7 +7972,7 @@ def test_boolean_parameter_type_negatives_are_not_boolean_literals(ctx):
         case.meta.raw_containers[ParameterLocation(location)]["p"]
         for case in iter_cases(operation, GenerationMode.POSITIVE, GenerationMode.NEGATIVE)
         if case.meta.phase.data.scenario == CoverageScenario.INCORRECT_TYPE
-    ] == [2, 0.5, "null", "AAA", ["null", "null"]]
+    ] == [["null", "null"], "AAA", "null", 0.5, 2]
 
 
 @pytest.mark.parametrize(
@@ -8039,8 +8091,8 @@ def test_one_of_parameter_has_no_negatives_read_as_valid(ctx):
     expected = [
         (CoverageScenario.INVALID_PATTERN, "%C2%84"),
         (CoverageScenario.INCORRECT_TYPE, "null%2Cnull"),
-        (CoverageScenario.INCORRECT_TYPE, "AAA"),
         (CoverageScenario.INCORRECT_TYPE, "0.5"),
+        (CoverageScenario.INCORRECT_TYPE, "AAA"),
     ]
     # `0` breaks the integer branch, yet its text matches the string branch.
     schema = {"oneOf": [{"type": "integer", "minimum": 1}, {"type": "string", "pattern": "^[a-z0-9_-]+$"}]}
@@ -8224,10 +8276,10 @@ def test_numeric_parameters_are_sent_blank_after_an_operation_with_a_nested_numb
     blank_queries("/filter")
 
     assert blank_queries("/items") == [
-        {"limit": "", "offset": "0"},
-        {"limit": "0", "offset": ""},
-        {"limit": ""},
         {"offset": ""},
+        {"limit": ""},
+        {"limit": "0", "offset": ""},
+        {"limit": "", "offset": "0"},
     ]
 
 
@@ -8827,7 +8879,7 @@ def test_negative_query_array_with_items_the_validator_cannot_load(ctx):
     # A value JSON cannot hold, such as YAML `!!binary`, keeps the validator from loading, so every negative ships.
     schema = {"type": "array", "items": {"type": "string", "x-raw": b"\x00"}}
     operation = build_operation(ctx, parameters=[ctx.openapi.parameter("query", "ids", schema)], method="get")
-    assert targeted_values(operation, GenerationMode.NEGATIVE, "query", "ids") == [[], "AAA", "null", "false", "0"]
+    assert targeted_values(operation, GenerationMode.NEGATIVE, "query", "ids") == [None, "AAA", "null", "false", "0"]
 
 
 def test_content_type_header_parameter_pinned_to_the_body_media_type_when_its_schema_cannot_check(ctx):
@@ -8965,15 +9017,15 @@ BODY_TYPE_VIOLATIONS = [[None, None], "AAA", None, False, 0]
             [{"a": 0}, {"a": 2**63}],
             [
                 {},
-                {"a": "AAA"},
-                {"a": 2.5890419884777833e-42},
                 {"a": {}},
                 {"a": [None, None]},
+                {"a": "AAA"},
+                {"a": None},
+                {"a": False},
+                {"a": 2.5890419884777833e-42},
                 {"a": OVERSIZED},
                 {"a": ""},
-                {"a": False},
                 {"a": True},
-                {"a": None},
                 *BODY_TYPE_VIOLATIONS,
             ],
         ),
@@ -9105,7 +9157,7 @@ BODY_TYPE_VIOLATIONS = [[None, None], "AAA", None, False, 0]
             {"type": "string", "uniqueItems": True, "not": {"minItems": 2}},
             None,
             None,
-            [["null", "null"], {}, [None, None], None, False, 0],
+            [None, [None, None], ["null", "null"], {}, False, 0],
         ),
         ("3.0.2", {"type": "string", "format": "iri"}, None, ["https://0.com"], [{}, [None, None], None, False, 0]),
         (
@@ -9120,7 +9172,7 @@ BODY_TYPE_VIOLATIONS = [[None, None], "AAA", None, False, 0]
             {"type": "string", "minLength": 2, "not": {"maxLength": 1}},
             None,
             ["00", OVERSIZED, "000"],
-            [[], 2**63, "0", True, {}, [None, None], None, False, 0],
+            [{}, [], 2**63, 0.0, "0", False, True, None, [None, None]],
         ),
         ("3.0.2", {"type": "array", "maxItems": 40000}, None, [[]], [{}, "AAA", None, False, 0]),
         (
@@ -9138,6 +9190,27 @@ BODY_TYPE_VIOLATIONS = [[None, None], "AAA", None, False, 0]
             [[{}], [[None, None]], [2**63], [0], [OVERSIZED], [""], [False], [True], [None], {}, "AAA", None, False, 0],
         ),
         ("3.0.2", {"type": "object", "minProperties": 0}, None, [{}], BODY_TYPE_VIOLATIONS),
+        (
+            "3.0.2",
+            {"type": "integer", "enum": [1]},
+            None,
+            [1],
+            [-58800, {}, [None, None], "AAA", None, False, 2.5890419884777833e-42],
+        ),
+        (
+            "3.0.2",
+            {"exclusiveMinimum": False, "type": "integer", "minimum": 1},
+            None,
+            [1, 2**63, 2],
+            [0, {}, [None, None], "AAA", None, False, 2.5890419884777833e-42],
+        ),
+        (
+            "3.0.2",
+            {"type": "integer", "minimum": 1, "exclusiveMinimum": False},
+            None,
+            [1, 2**63, 2],
+            [0, {}, [None, None], "AAA", None, False, 2.5890419884777833e-42],
+        ),
         (
             "3.0.2",
             {"type": "array", "contains": {"type": "string", "pattern": "(?u)^a+$"}},
@@ -9171,6 +9244,9 @@ BODY_TYPE_VIOLATIONS = [[None, None], "AAA", None, False, 0]
         "max-items-with-false-items",
         "max-items-with-false-unique-items",
         "min-properties-zero",
+        "integer-enum",
+        "exclusive-minimum-flag-before-type",
+        "exclusive-minimum-flag-after-type",
         "contains-with-an-inline-unicode-flag-pattern",
     ],
 )
@@ -9198,11 +9274,11 @@ def test_no_empty_object_item_negative_for_an_optional_query_array(ctx, version,
     )
     assert targeted_values(operation, GenerationMode.NEGATIVE, "query", "q") == [
         [["null", "null"]],
-        "AAA",
-        "null",
-        "true",
-        "0.5",
-        "0",
+        ["AAA"],
+        ["null"],
+        ["true"],
+        ["0.5"],
+        ["0"],
     ]
 
 
@@ -9360,6 +9436,6 @@ def test_large_number_in_non_body_parameters(ctx):
         for case in iter_cases(operation, GenerationMode.POSITIVE)
         if case.meta.phase.data.scenario == CoverageScenario.LARGE_NUMBER
     ] == [
-        ({"id": "9223372036854775808"}, {"limit": "-2147483648"}, {"X-Amount": "0"}),
         ({"id": "0"}, {"limit": "-2147483648"}, {"X-Amount": "9223372036854775808"}),
+        ({"id": "9223372036854775808"}, {"limit": "-2147483648"}, {"X-Amount": "0"}),
     ]

@@ -9,7 +9,10 @@ from schemathesis.core.failures import FailureGroup
 from schemathesis.core.parameters import ParameterLocation
 from schemathesis.generation import GenerationMode
 from schemathesis.generation.coverage import GenerationSession
+from schemathesis.generation.drivers import build_coverage_generator
+from schemathesis.generation.feedback import FeedbackSources
 from schemathesis.generation.meta import CoverageScenario, PhaseInfo
+from schemathesis.generation.overrides import Override
 from schemathesis.graphql import nodes
 from schemathesis.specs.graphql.scalars import UnknownScalar
 from schemathesis.specs.openapi.checks import (
@@ -70,14 +73,15 @@ def register_scalars():
 
 
 def iter_cases(schema, label, *, modes=(GenerationMode.POSITIVE,), session=None):
-    return list(
-        schema.iter_coverage_cases(
-            schema.find_operation_by_label(label),
-            generation_modes=list(modes),
-            generation_config=schema.config.generation,
-            session=session,
-        )
+    schema.config.generation.update(modes=list(modes))
+    generator = build_coverage_generator(
+        schema.config,
+        schema.find_operation_by_label(label),
+        override=Override(),
+        feedback=FeedbackSources(),
+        session=session,
     )
+    return list(generator)
 
 
 def doc(text):

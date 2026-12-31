@@ -350,12 +350,10 @@ def test_negative_falls_back_to_positive(schema):
 
 def coverage_cases(schema, method, service="types.Types"):
     operation = schema[service][method]
-    return [
-        (case.meta.phase.data.description, case.body)
-        for case in schema.iter_coverage_cases(
-            operation, generation_modes=[GenerationMode.POSITIVE], generation_config=schema.config.generation
-        )
-    ]
+    cases = schema.iter_coverage_cases(
+        operation, generation_modes=[GenerationMode.POSITIVE], generation_config=schema.config.generation
+    )
+    return [(case.meta.phase.data.description, case.body) for case in cases]
 
 
 @pytest.mark.parametrize(
