@@ -196,20 +196,21 @@ def test_ignored_auth_with_public_context_probes_every_time(ctx):
 
 
 @pytest.mark.parametrize(
-    ("auth", "headers", "expected"),
+    ("auth", "headers", "kwargs", "expected"),
     [
-        (("user", "pass"), {}, ["Basic dXNlcjpwYXNz", None]),
-        (None, {"authorization": "Bearer s"}, ["Bearer s", None]),
+        (("user", "pass"), {}, {}, ["Basic dXNlcjpwYXNz", None]),
+        (None, {"authorization": "Bearer s"}, {}, ["Bearer s", None]),
+        (None, {}, {"auth": ("user", "pass")}, ["Basic dXNlcjpwYXNz", None]),
     ],
-    ids=["session-auth", "session-headers"],
+    ids=["session-auth", "session-headers", "argument"],
 )
-def test_ignored_auth_probe_drops_session_credentials(ctx, auth, headers, expected):
+def test_ignored_auth_probe_drops_passed_credentials(ctx, auth, headers, kwargs, expected):
     server = ctx.grpc.apps.users()
     operation = schemathesis.grpc.from_url(server.target)["pkg.Users"]["GetUser"]
     session = requests.Session()
     session.auth = auth
     session.headers = headers
-    operation.Case(body={"userId": 403}).call_and_validate(session=session, checks=[ignored_auth])
+    operation.Case(body={"userId": 403}).call_and_validate(session=session, checks=[ignored_auth], **kwargs)
     assert [dict(call.metadata).get("authorization") for call in server.calls] == expected
 
 

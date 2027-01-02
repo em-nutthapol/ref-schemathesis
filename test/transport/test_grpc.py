@@ -239,12 +239,27 @@ def test_case_header_keeps_its_test_case_id(ctx):
     assert ("x-schemathesis-testcaseid", "mine") in server.calls[-1].metadata
 
 
-def test_basic_auth_from_session(ctx):
+@pytest.mark.parametrize(
+    ("headers", "session_auth", "kwargs", "expected"),
+    [
+        ({}, ("user", "pass"), {}, "Basic dXNlcjpwYXNz"),
+        ({}, None, {"auth": ("a", "b")}, "Basic YTpi"),
+        ({}, ("user", "pass"), {"auth": ("a", "b")}, "Basic YTpi"),
+        ({"Authorization": "Bearer x"}, None, {"auth": ("a", "b")}, "Basic YTpi"),
+    ],
+    ids=[
+        "session",
+        "argument",
+        "argument-over-session",
+        "argument-over-case-header",
+    ],
+)
+def test_basic_auth(ctx, headers, session_auth, kwargs, expected):
     server = ctx.grpc.apps.users()
     session = requests.Session()
-    session.auth = ("user", "pass")
-    get_user(server, 7, session=session)
-    assert ("authorization", "Basic dXNlcjpwYXNz") in server.calls[-1].metadata
+    session.auth = session_auth
+    load(server)["pkg.Users"]["GetUser"].Case(body={"userId": 7}, headers=headers).call(session=session, **kwargs)
+    assert [value for key, value in server.calls[-1].metadata if key == "authorization"] == [expected]
 
 
 def test_call_without_auth_drops_session_credentials(ctx):
@@ -256,11 +271,15 @@ def test_call_without_auth_drops_session_credentials(ctx):
 
 
 @pytest.mark.parametrize(
-    ("schema_auth", "session_auth"),
-    [(HTTPBasicAuth("user", "pass"), None), (None, HTTPBasicAuth("user", "pass"))],
-    ids=["set-from-requests", "session"],
+    ("schema_auth", "session_auth", "kwargs"),
+    [
+        (HTTPBasicAuth("user", "pass"), None, {}),
+        (None, HTTPBasicAuth("user", "pass"), {}),
+        (None, None, {"auth": HTTPBasicAuth("user", "pass")}),
+    ],
+    ids=["set-from-requests", "session", "argument"],
 )
-def test_requests_auth_object_is_rejected(ctx, schema_auth, session_auth):
+def test_requests_auth_object_is_rejected(ctx, schema_auth, session_auth, kwargs):
     server = ctx.grpc.apps.users()
     schema = load(server)
     if schema_auth is not None:
@@ -269,7 +288,7 @@ def test_requests_auth_object_is_rejected(ctx, schema_auth, session_auth):
     session.auth = session_auth
     (case,) = generate_many(schema["pkg.Users"]["GetUser"].as_strategy(), 1)
     with pytest.raises(IncorrectUsage, match="`requests` auth objects are not supported for gRPC targets"):
-        case.call(session=session)
+        case.call(session=session, **kwargs)
     assert server.calls == []
 
 

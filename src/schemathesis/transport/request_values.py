@@ -101,7 +101,7 @@ def choose_request_values(
             if name in session.cookies:
                 request_cookies.pop(name, None)
 
-    chosen_auth, has_caller_auth = _choose_auth(case, session, auth)
+    chosen_auth, has_caller_auth = choose_auth(case, session, auth)
     return RequestValues(
         headers=prepare_headers(case, added_headers),
         added_headers=added_headers,
@@ -132,9 +132,7 @@ def _choose_query(
     return {**get_session_params(case, session.params), **query}
 
 
-def _choose_auth(
-    case: Case, session: requests.Session | None, passed: Auth | NotSet | None
-) -> tuple[Auth | None, bool]:
+def choose_auth(case: Case, session: requests.Session | None, passed: Auth | NotSet | None) -> tuple[Auth | None, bool]:
     """Auth to send, and whether the caller has set one."""
     if not isinstance(passed, NotSet):
         return passed, passed is not None

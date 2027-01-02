@@ -18,16 +18,22 @@ from google.protobuf import json_format, message, message_factory
 from google.rpc import status_pb2  # type: ignore[import-untyped]
 from typing_extensions import override
 
-from schemathesis.core import Body
+from schemathesis.core import NOT_SET, Body, NotSet
 from schemathesis.core.errors import IncorrectUsage, read_timeout_error
 from schemathesis.core.rate_limit import ratelimit
 from schemathesis.core.text import base64_text
 from schemathesis.core.timing import Instant
 from schemathesis.core.transport import Response
 from schemathesis.specs.grpc.converter import message_to_json
-from schemathesis.specs.grpc.schemas import MEDIA_TYPE, parse_target, prepare_call_kwargs, request_metadata
+from schemathesis.specs.grpc.schemas import (
+    AUTH_METADATA,
+    MEDIA_TYPE,
+    parse_target,
+    prepare_call_kwargs,
+    request_metadata,
+)
 from schemathesis.transport import BaseTransport, SerializationContext, retry_on_transport_errors
-from schemathesis.transport.prepare import drops_auth
+from schemathesis.transport.request_values import Auth, choose_auth
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -90,6 +96,7 @@ class GrpcTransport(BaseTransport["requests.Session"]):
         session: requests.Session | None = None,
         base_url: str | None = None,
         headers: Mapping[str, Any] | None = None,
+        auth: Auth | NotSet | None = NOT_SET,
         timeout: float | None = None,
         verify: bool | str | None = None,
         cert: str | tuple[str, str] | None = None,
@@ -109,14 +116,17 @@ class GrpcTransport(BaseTransport["requests.Session"]):
             # Headers from config and CLI options override the case's own, so they replace values a crash file masked.
             headers = {**session.headers, **(headers or {})}
         request_headers = request_metadata(case, headers)
-        auth = case._auth or (session.auth if session is not None and not drops_auth(kwargs) else None)
-        if auth is not None and not isinstance(auth, tuple):
+        chosen_auth, _ = choose_auth(case, session, auth)
+        if chosen_auth is not None and not isinstance(chosen_auth, tuple):
             raise IncorrectUsage(
                 "`requests` auth objects are not supported for gRPC targets; "
                 "pass credentials as headers, basic auth or an `@schemathesis.auth()` class"
             )
+        if isinstance(auth, tuple):
+            # Credentials passed to the call win over the ones in headers.
+            request_headers.pop(AUTH_METADATA, None)
         address, tls = prepare_target(
-            base_url, verify, request_headers, uses_proxy=bool(proxies or settings.proxy), auth=auth
+            base_url, verify, request_headers, uses_proxy=bool(proxies or settings.proxy), auth=chosen_auth
         )
         call_kwargs = prepare_call_kwargs(case, request_headers)
         method = case.operation.definition.raw
