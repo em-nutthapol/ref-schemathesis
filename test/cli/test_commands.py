@@ -3372,6 +3372,14 @@ def test_graphql_introspection_disabled(cli, app_runner, snapshot_cli):
     assert cli.run(app_runner.openapi_url(app, path="/graphql")) == snapshot_cli
 
 
+@pytest.mark.parametrize("path", ["/graphql", "/api"])
+def test_graphql_response_with_other_json(cli, app_runner, snapshot_cli, path):
+    app = Flask(__name__)
+    # Answers any POST request, but has no schema to load with GET.
+    app.add_url_rule(path, "status", lambda: jsonify(message="ok"), methods=["POST"])
+    assert cli.run(app_runner.openapi_url(app, path=path)) == snapshot_cli
+
+
 def test_graphql_auth_wfc(ctx, cli, tmp_path):
     api = ctx.graphql.apps.books()
     headers = []

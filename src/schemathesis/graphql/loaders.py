@@ -265,32 +265,44 @@ def from_dict(schema: dict[str, Any], *, config: SchemathesisConfig | None = Non
 
 def is_introspection_result(document: object) -> bool:
     """Whether `document` is a GraphQL introspection result, bare or wrapped in `data`."""
+    document = _unwrap_data(document)
+    return isinstance(document, dict) and isinstance(document.get("__schema"), dict)
+
+
+def _unwrap_data(document: Any) -> Any:
     if isinstance(document, dict) and isinstance(document.get("data"), dict):
-        document = document["data"]
-    return isinstance(document, dict) and "__schema" in document
+        return document["data"]
+    return document
 
 
 def _from_dict(schema: dict[str, Any], *, config: SchemathesisConfig | None, app: Any = None) -> GraphQLSchema:
     from schemathesis.specs.graphql.schemas import GraphQLSchema
 
-    if "data" in schema:
-        schema = schema["data"]
+    schema = _unwrap_data(schema)
+    if not isinstance(schema, dict):
+        _on_invalid_schema()
 
     def build(project_config: ProjectConfig) -> GraphQLSchema:
         instance = GraphQLSchema(schema, config=project_config, app=app)
         wfc.setup_auth(instance, project_config, LoaderErrorKind.GRAPHQL_INVALID_SCHEMA)
         return instance
 
-    return load_with_hooks(schema, config, build)
+    loaded = load_with_hooks(schema, config, build)
+    try:
+        # Built after the hooks, as they can change the raw schema.
+        _ = loaded.client_schema
+    except Exception as exc:
+        _on_invalid_schema(exc, extras=[f"{type(exc).__name__}: {exc}"])
+    return loaded
 
 
 def _introspect(fetch: Callable[[dict[str, Any]], Any], kwargs: dict[str, Any], location: str) -> Any:
     if "json" in kwargs:
-        return fetch(kwargs)
+        return _check_introspection_result(fetch(kwargs), location)
     try:
         schema = fetch({**kwargs, "json": {"query": get_introspection_query()}})
         if not (isinstance(schema, dict) and schema.get("errors")):
-            return schema
+            return _check_introspection_result(schema, location)
     except LoaderError as exc:
         if exc.kind != LoaderErrorKind.HTTP_CLIENT_ERROR:
             raise
@@ -300,15 +312,21 @@ def _introspect(fetch: Callable[[dict[str, Any]], Any], kwargs: dict[str, Any], 
 
 
 def _check_introspection_result(schema: Any, location: str) -> Any:
-    if isinstance(schema, dict) and schema.get("errors") and not schema.get("data"):
-        messages = [error["message"] for error in schema["errors"] if isinstance(error, dict) and "message" in error]
-        reason = f": {'; '.join(messages)}" if messages else ""
+    if is_introspection_result(schema):
+        return schema
+    if isinstance(schema, dict) and schema.get("errors"):
+        errors = schema["errors"] if isinstance(schema["errors"], list) else []
+        messages = [error["message"] for error in errors if isinstance(error, dict) and error.get("message")]
+        reason = f": {'; '.join(map(str, messages))}" if messages else ""
         raise LoaderError(
             LoaderErrorKind.GRAPHQL_INVALID_SCHEMA,
             f"GraphQL introspection failed{reason}. If the server has introspection disabled, save the schema "
             f"as an SDL file and run `schemathesis run schema.graphql --url {location}`",
         )
-    return schema
+    raise LoaderError(
+        LoaderErrorKind.UNEXPECTED_CONTENT_TYPE,
+        "Received JSON without a GraphQL schema in response to the introspection query",
+    )
 
 
 @lru_cache
@@ -346,7 +364,7 @@ def extract_schema_from_response(response: R, callback: Callable[[R], Any]) -> d
     return decoded
 
 
-def _on_invalid_schema(exc: Exception, extras: list[str] | None = None) -> NoReturn:
+def _on_invalid_schema(exc: Exception | None = None, extras: list[str] | None = None) -> NoReturn:
     raise LoaderError(
         LoaderErrorKind.GRAPHQL_INVALID_SCHEMA,
         "The provided API schema does not appear to be a valid GraphQL schema",

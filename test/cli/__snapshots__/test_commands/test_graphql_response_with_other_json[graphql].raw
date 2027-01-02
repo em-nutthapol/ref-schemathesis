@@ -1,0 +1,13 @@
+Exit code: 2
+---
+Stdout:
+Schemathesis dev
+━━━━━━━━━━━━━━━━
+
+ ❌  Failed to load specification from http://127.0.0.1/graphql after 0.00s
+
+ Schema Loading Error
+
+ Received JSON without a GraphQL schema in response to the introspection query
+
+Tip: Verify that the URL points directly to the Open API schema or GraphQL endpoint

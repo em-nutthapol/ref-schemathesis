@@ -126,6 +126,71 @@ def test_introspection_response_nested_too_deeply(app_runner):
     assert exc.value.extras == ["JSON is nested too deeply to parse"]
 
 
+OTHER_JSON = "Received JSON without a GraphQL schema in response to the introspection query"
+INTROSPECTION_FAILED = "GraphQL introspection failed"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"message": "ok"}, OTHER_JSON),
+        (None, OTHER_JSON),
+        ([], OTHER_JSON),
+        ("x", OTHER_JSON),
+        ({"data": None}, OTHER_JSON),
+        ({"data": {"a": 1}}, OTHER_JSON),
+        ({"data": {"__schema": None}}, OTHER_JSON),
+        ({"errors": [{"message": "Disabled"}], "data": {"__schema": None}}, f"{INTROSPECTION_FAILED}: Disabled. "),
+        ({"errors": [{"message": None}]}, f"{INTROSPECTION_FAILED}. "),
+        ({"errors": True}, f"{INTROSPECTION_FAILED}. "),
+    ],
+    ids=[
+        "other-object",
+        "null",
+        "array",
+        "string",
+        "null-data",
+        "other-data",
+        "null-schema",
+        "errors-with-null-schema",
+        "error-without-message",
+        "errors-flag",
+    ],
+)
+def test_response_without_introspection_result(body, expected):
+    app = Flask(__name__)
+    app.add_url_rule("/graphql", "graphql", lambda: jsonify(body), methods=["POST"])
+    with pytest.raises(LoaderError, match=expected):
+        loaders.from_wsgi("/graphql", app)
+
+
+@pytest.mark.parametrize(
+    "raw_schema",
+    [None, {"data": None}, {"__schema": None}, {"message": "ok"}],
+    ids=["null", "null-data", "null-schema", "other-object"],
+)
+def test_from_dict_without_introspection_result(ctx, raw_schema):
+    with pytest.raises(LoaderError, match="does not appear to be a valid GraphQL schema"):
+        ctx.graphql.load_introspection(raw_schema)
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"types": None}, "TypeError: 'NoneType' object is not iterable"),
+        ({"types": []}, "TypeError: Invalid or incomplete schema, unknown type: Query."),
+        ({"queryType": "Query"}, "AttributeError: 'str' object has no attribute 'get'"),
+    ],
+    ids=["null-types", "missing-type", "query-type-name"],
+)
+def test_from_incomplete_introspection_result(ctx, changes, expected):
+    raw_schema = graphql.introspection_from_schema(graphql.build_schema(RAW_SCHEMA))
+    raw_schema["__schema"].update(changes)
+    with pytest.raises(LoaderError, match="does not appear to be a valid GraphQL schema") as exc:
+        ctx.graphql.load_introspection(raw_schema)
+    assert exc.value.extras[0].startswith(expected)
+
+
 @pytest.mark.parametrize("charset", ["bogus-xyz", "undefined"])
 def test_from_url_survives_bad_charset(app_runner, charset):
     # An introspection response lying about its charset over valid UTF-8 JSON must still load.
