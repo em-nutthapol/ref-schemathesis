@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any
 
 from schemathesis import auths
+from schemathesis.core.jsonschema.bundler import BUNDLE_STORAGE_KEY
+from schemathesis.core.jsonschema.types import declares_type
 from schemathesis.core.result import Ok
-from schemathesis.specs.openapi.adapter.references import maybe_resolve_with_resolver
 from schemathesis.specs.openapi.adapter.security import get_security_scheme_names, is_deprecated_scheme
 from schemathesis.specs.openapi.auth_flow.models import AuthFlowSpec
 from schemathesis.specs.openapi.auth_flow.vocabulary import is_credential, is_secret
+from schemathesis.specs.openapi.converter import follow_bundled_reference, iter_applied_schemas
 
 if TYPE_CHECKING:
-    from schemathesis.core.jsonschema.resolver import Resolver
-    from schemathesis.core.jsonschema.types import JsonSchemaObject
+    from schemathesis.core.jsonschema.types import JsonSchema
     from schemathesis.specs.openapi.schemas import APIOperation, OpenApiSchema
 
 
@@ -31,14 +33,33 @@ class _Body:
     credentials: frozenset[str]
 
 
+def declared_fields(schema: JsonSchema | None) -> dict[str, list[Mapping[str, Any]]]:
+    """Every field an object schema declares, with all schemas that apply to it."""
+    if not isinstance(schema, dict):
+        return {}
+    bundle = schema.get(BUNDLE_STORAGE_KEY)
+    return _fields_of(iter_applied_schemas(schema, bundle, follow_bundled_reference), bundle)
+
+
+def _fields_of(
+    schemas: Iterable[Mapping[str, Any]], bundle: Mapping[str, Any] | None
+) -> dict[str, list[Mapping[str, Any]]]:
+    fields: dict[str, list[Mapping[str, Any]]] = {}
+    for schema in schemas:
+        properties = schema.get("properties")
+        if isinstance(properties, dict):
+            for name, subschema in properties.items():
+                applied = iter_applied_schemas(subschema, bundle, follow_bundled_reference)
+                fields.setdefault(name, []).extend(applied)
+    return fields
+
+
 def _credential_body(operation: APIOperation) -> _Body | None:
-    # Multi-media-type bodies repeat the same schema; inspect the first one with properties.
+    # Multi-media-type bodies repeat the same schema; inspect the first one with fields.
     for body in operation.body:
-        schema = body.resolved_schema
-        if schema is None:
-            continue
-        if isinstance(schema.get("properties"), dict):
-            names = frozenset(name for name in schema["properties"] if is_credential(name))
+        fields = declared_fields(body.resolved_schema)
+        if fields:
+            names = frozenset(name for name in fields if is_credential(name))
             return _Body(media_type=body.media_type, credentials=names)
     return None
 
@@ -70,38 +91,28 @@ def _find_login(
     return None
 
 
-def _resolve(subschema: JsonSchemaObject, resolver: Resolver) -> tuple[Resolver, JsonSchemaObject]:
-    new_resolver, resolved = maybe_resolve_with_resolver(subschema, resolver)
-    return new_resolver, cast("JsonSchemaObject", resolved)
-
-
-def _find_token(properties: JsonSchemaObject, resolver: Resolver, seen: set[int], prefix: str = "") -> str | None:
-    for name, subschema in properties.items():
-        if not isinstance(subschema, dict):
-            continue
-        nested_resolver, resolved = _resolve(subschema, resolver)
+def _find_token(
+    schemas: Iterable[Mapping[str, Any]], bundle: Mapping[str, Any] | None, seen: set[int], prefix: str = ""
+) -> str | None:
+    # Recursive response types would otherwise be walked forever.
+    unseen = [schema for schema in schemas if id(schema) not in seen]
+    seen.update(map(id, unseen))
+    for name, subschemas in _fields_of(unseen, bundle).items():
         pointer = f"{prefix}/{name}"
-        if resolved.get("type") == "string" and TOKEN_FIELD_RE.match(name):
+        if TOKEN_FIELD_RE.match(name) and any(declares_type(subschema, "string") for subschema in subschemas):
             return pointer
-        nested = resolved.get("properties")
-        # Recursive response types would otherwise be walked forever.
-        if isinstance(nested, dict) and id(nested) not in seen:
-            seen.add(id(nested))
-            found = _find_token(nested, nested_resolver, seen, pointer)
-            if found is not None:
-                return found
+        found = _find_token(subschemas, bundle, seen, pointer)
+        if found is not None:
+            return found
     return None
 
 
 def _token_pointer(login: APIOperation) -> str | None:
     for response in login.responses.iter_successful_responses():
-        resolver, raw_schema = response.get_raw_schema()
-        if not isinstance(raw_schema, dict):
-            continue
-        resolver, body_schema = _resolve(raw_schema, resolver)
-        properties = body_schema.get("properties")
-        if isinstance(properties, dict):
-            found = _find_token(properties, resolver, {id(properties)})
+        schema = response.get_schema().schema
+        if isinstance(schema, dict):
+            bundle = schema.get(BUNDLE_STORAGE_KEY)
+            found = _find_token(iter_applied_schemas(schema, bundle, follow_bundled_reference), bundle, set())
             if found is not None:
                 return found
     return None

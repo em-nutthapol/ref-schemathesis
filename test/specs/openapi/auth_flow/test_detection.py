@@ -141,6 +141,27 @@ def test_token_behind_chained_references(ctx):
     assert _detect(ctx, flow, schemas=schemas).token_pointer == "/data/access_token"
 
 
+@pytest.mark.parametrize(
+    ("version", "token_schema"),
+    [
+        ("3.0.2", {"allOf": [{"$ref": "#/components/schemas/Base"}, TOKEN_RESPONSE]}),
+        ("3.1.0", {"type": "object", "properties": {"access_token": {"type": ["string", "null"]}}}),
+        ("3.0.2", {"$ref": "#/components/schemas/User"}),
+    ],
+    ids=["all-of", "string-or-null", "self-referencing"],
+)
+def test_token_in_composed_response(ctx, version, token_schema):
+    schemas = {
+        "Base": {"type": "object", "properties": {"ok": {"type": "boolean"}}},
+        "User": {
+            "type": "object",
+            "properties": {"manager": {"$ref": "#/components/schemas/User"}, **TOKEN_RESPONSE["properties"]},
+        },
+    }
+    flow = _flow(token_schema=token_schema)
+    assert _detect(ctx, flow, schemas=schemas, version=version) == EXPECTED
+
+
 TOKEN_IN_OWN_DOCUMENT = {
     "$id": "https://example.com/token",
     "$defs": {"Token": {"type": "string"}},
@@ -286,6 +307,7 @@ def test_login_body_media_type_without_properties_is_skipped(ctx):
     paths = _flow()
     content = paths["/login"]["post"]["requestBody"]["content"]
     paths["/login"]["post"]["requestBody"]["content"] = {
+        "text/plain": {},
         "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
         **content,
     }

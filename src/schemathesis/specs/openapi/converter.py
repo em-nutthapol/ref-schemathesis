@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, TypeGuard, TypeVar, overload
 
@@ -750,7 +750,7 @@ WRITE_ONLY_KEYWORDS = ("writeOnly", "x-writeOnly")
 
 
 def is_write_only(schema: object, bundle: Mapping[str, Any] | None = None) -> TypeGuard[dict[str, Any]]:
-    return has_annotation(schema, WRITE_ONLY_KEYWORDS, bundle, _follow_bundled_reference)
+    return has_annotation(schema, WRITE_ONLY_KEYWORDS, bundle, follow_bundled_reference)
 
 
 def is_read_only(schema: object, bundle: Mapping[str, Any] | None) -> bool:
@@ -758,10 +758,10 @@ def is_read_only(schema: object, bundle: Mapping[str, Any] | None) -> bool:
 
     Counts the schema itself, a bundled `$ref` target, `allOf` branches and the non-null side of a nullable union.
     """
-    return has_annotation(schema, ("readOnly",), bundle, _follow_bundled_reference)
+    return has_annotation(schema, ("readOnly",), bundle, follow_bundled_reference)
 
 
-def _follow_bundled_reference(
+def follow_bundled_reference(
     node: Mapping[str, Any], bundle: Mapping[str, Any] | None
 ) -> tuple[Mapping[str, Any] | None, object] | None:
     name = bundled_name(node.get("$ref"))
@@ -779,9 +779,21 @@ def has_annotation(
     scope: Scope,
     follow_reference: Callable[[Mapping[str, Any], Scope], tuple[Scope, object] | None],
 ) -> bool:
-    """Whether a truthy annotation from `keywords` applies to `schema`.
+    """Whether a truthy annotation from `keywords` applies to `schema`."""
+    return any(
+        node.get(keyword) for node in iter_applied_schemas(schema, scope, follow_reference) for keyword in keywords
+    )
 
-    `follow_reference` returns a `$ref` target with the scope for references inside it, or `None` if unresolvable.
+
+def iter_applied_schemas(
+    schema: object,
+    scope: Scope,
+    follow_reference: Callable[[Mapping[str, Any], Scope], tuple[Scope, object] | None],
+) -> Iterator[Mapping[str, Any]]:
+    """`schema` and every schema its non-null values match, each once.
+
+    Covers `$ref` targets, `allOf` branches and the non-null side of a nullable union. `follow_reference` returns
+    a `$ref` target with the scope for references inside it, or `None` if unresolvable.
     """
     pending: list[tuple[Scope, object]] = [(scope, schema)]
     seen: set[int] = set()
@@ -790,19 +802,17 @@ def has_annotation(
         if not isinstance(node, dict) or id(node) in seen:
             continue
         seen.add(id(node))
-        if any(node.get(keyword) for keyword in keywords):
-            return True
+        yield node
         if "$ref" in node:
             target = follow_reference(node, current_scope)
             if target is not None:
                 pending.append(target)
         all_of = node.get("allOf")
         if isinstance(all_of, list):
-            pending.extend((current_scope, branch) for branch in all_of)
+            pending.extend((current_scope, branch) for branch in reversed(all_of))
         for keyword in ("anyOf", "oneOf"):
             variants = node.get(keyword)
             if isinstance(variants, list):
                 non_null = [variant for variant in variants if variant != {"type": "null"}]
                 if len(non_null) == 1:
                     pending.append((current_scope, non_null[0]))
-    return False

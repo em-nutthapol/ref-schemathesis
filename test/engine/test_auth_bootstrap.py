@@ -147,6 +147,57 @@ _ACCOUNT_REFERENCE = {"$ref": "#/components/schemas/Account"}
             {"Role": {"type": "string", "enum": ["USER", "ADMIN"]}},
         ),
         ("3.0.2", {**_ACCOUNT, "required": ["username", "password", "role", "role"]}, {}),
+        (
+            "3.0.2",
+            {
+                **_ACCOUNT,
+                "properties": {
+                    **_ACCOUNT["properties"],
+                    "role": {"allOf": [{"$ref": "#/components/schemas/Role"}], "default": "USER"},
+                },
+            },
+            {"Role": {"type": "string", "enum": ["USER", "ADMIN"]}},
+        ),
+        (
+            "3.1.0",
+            {
+                **_ACCOUNT,
+                "properties": {
+                    **_ACCOUNT["properties"],
+                    "role": {"anyOf": [{"$ref": "#/components/schemas/Role"}, {"type": "null"}]},
+                },
+            },
+            {"Role": {"type": "string", "enum": ["USER", "ADMIN"]}},
+        ),
+        (
+            "3.0.2",
+            {
+                "allOf": [
+                    {"$ref": "#/components/schemas/Credentials"},
+                    {"properties": {"role": {"enum": ["USER", "ADMIN"]}}},
+                ]
+            },
+            {
+                "Credentials": {
+                    "type": "object",
+                    "properties": {"username": {"type": "string"}, "password": {"type": "string"}},
+                    "required": ["username", "password"],
+                }
+            },
+        ),
+        (
+            "3.0.2",
+            {"allOf": [_ACCOUNT_REFERENCE, {"properties": {"role": {"enum": ["USER", "ADMIN"]}}}]},
+            {
+                "Account": {
+                    **_ACCOUNT,
+                    "properties": {
+                        **_ACCOUNT["properties"],
+                        "role": {"type": "string", "enum": ["OWNER", "ADMIN", "USER"]},
+                    },
+                }
+            },
+        ),
     ],
     ids=[
         "inline",
@@ -158,6 +209,10 @@ _ACCOUNT_REFERENCE = {"$ref": "#/components/schemas/Account"}
         "keyword-beside-field-reference",
         "default-beside-role-reference",
         "repeated-required-name",
+        "role-in-all-of",
+        "optional-role",
+        "credentials-in-all-of",
+        "role-narrowed-in-all-of",
     ],
 )
 def test_sign_up_reads_credentials_from_every_schema_form(ctx, app_runner, version, body, components):

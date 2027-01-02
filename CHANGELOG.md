@@ -35,6 +35,7 @@
 - Automatic sign-up failing on invalid body schemas, like the same name listed twice in `required`.
 - Runs ending without a summary when a custom format fails during automatic sign-up.
 - Runs aborted by automatic sign-up when the sign-up path has parameters, like `/organizations/{id}/users`.
+- Automatic sign-up skipped, or registering an ordinary account, when fields use `allOf` or are nullable.
 - Runs ending with an internal error on malformed parameters, `consumes`, `operationId` or `null` operations.
 - Single-line GraphQL definitions in files like `schema.txt` or `schema.yaml` rejected as invalid Open API.
 - Misleading GraphQL error for malformed YAML and JSON schema files.

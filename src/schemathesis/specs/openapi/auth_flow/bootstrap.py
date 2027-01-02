@@ -11,17 +11,16 @@ from schemathesis.core.errors import InvalidSchema
 from schemathesis.core.jsonschema import (
     passes_validator,
     resolve_ref_keeping_bundle,
-    resolve_ref_with_siblings,
-    schema_with_bundle,
     try_make_validator,
 )
-from schemathesis.core.jsonschema.bundler import BUNDLE_STORAGE_KEY
+from schemathesis.core.jsonschema.types import declares_type
 from schemathesis.core.media_types import is_json
 from schemathesis.core.parameters import ParameterLocation
-from schemathesis.specs.openapi.auth_flow.detection import has_provided_auth
+from schemathesis.specs.openapi.auth_flow.detection import declared_fields, has_provided_auth
 from schemathesis.specs.openapi.auth_flow.models import AuthFlowSpec
 from schemathesis.specs.openapi.auth_flow.vocabulary import is_email, is_secret, privileged_value
 from schemathesis.specs.openapi.auths import SignUpRequest
+from schemathesis.specs.openapi.stateful.dependencies.resources import allowed_values
 
 if TYPE_CHECKING:
     from schemathesis.core.jsonschema.types import JsonSchemaObject, JsonValue
@@ -61,26 +60,16 @@ class OpenApiAuthFlow:
         from schemathesis.generation.hypothesis.examples import generate_one
         from schemathesis.specs.openapi._hypothesis import make_positive_strategy
 
-        # Use the body the flow came from: the first one that declares properties.
-        body = next(
-            body
-            for body in operation.body
-            if body.resolved_schema is not None and isinstance(body.resolved_schema.get("properties"), dict)
-        )
-        schema = _object_schema(cast("JsonSchemaObject", body.optimized_schema))
-        declared = {
-            name: resolve_ref_with_siblings(subschema, schema.get(BUNDLE_STORAGE_KEY))
-            for name, subschema in schema["properties"].items()
-            if isinstance(subschema, dict)
-        }
-        not_blank = {
-            name: {"allOf": [schema["properties"][name], {"minLength": 1}]}
-            for name, subschema in declared.items()
-            if subschema.get("type") == "string" and "minLength" not in subschema
-        }
-        properties = {**schema["properties"], **not_blank}
+        # Use the body the flow came from: the first one that declares fields.
+        body = next(body for body in operation.body if declared_fields(body.resolved_schema))
+        schema = resolve_ref_keeping_bundle(cast("JsonSchemaObject", body.optimized_schema))
+        fields = declared_fields(schema)
+        properties = dict(schema.get("properties", {}))
+        for name, subschemas in fields.items():
+            if any(declares_type(subschema, "string") for subschema in subschemas):
+                properties[name] = {"allOf": [properties.get(name, {}), {"minLength": 1}]}
         strategy = make_positive_strategy(
-            {**schema, "type": "object", "required": list(properties), "properties": properties},
+            {**schema, "type": "object", "required": list(fields), "properties": properties},
             operation.label,
             ParameterLocation.BODY,
             body.media_type,
@@ -93,11 +82,11 @@ class OpenApiAuthFlow:
         except (Unsatisfiable, InvalidArgument, InvalidSchema):
             return None
         # Accounts with an ordinary role get only part of the API, so take the most privileged one available.
-        for name, subschema in declared.items():
-            if isinstance(subschema.get("enum"), list):
-                privileged = privileged_value(subschema["enum"])
-                if privileged is not None:
-                    value[name] = cast("JsonValue", privileged)
+        for name, subschemas in fields.items():
+            values = allowed_values({"allOf": subschemas}, None, ref_siblings_apply=True)
+            privileged = privileged_value(values or [])
+            if privileged is not None:
+                value[name] = cast("JsonValue", privileged)
         # Servers often enforce password and email rules the schema omits; realistic values pass them.
         with_credentials = {**value, **{name: _generate_credential(name) for name in self.spec.credentials}}
         validator = try_make_validator(schema, operation.schema.adapter.jsonschema_validator_cls)
@@ -126,15 +115,6 @@ class OpenApiAuthFlow:
         )
         # Statuses that trigger a new login were computed before the sign-up.
         schema.__dict__.pop("reauth_retry_statuses", None)
-
-
-def _object_schema(schema: JsonSchemaObject) -> JsonSchemaObject:
-    schema = resolve_ref_keeping_bundle(schema)
-    if "properties" in schema:
-        return schema
-    # `nullable` objects are written as `anyOf` with `null`.
-    branches = (cast("JsonSchemaObject", schema_with_bundle(branch, schema)) for branch in schema["anyOf"])
-    return next(branch for branch in map(resolve_ref_keeping_bundle, branches) if "properties" in branch)
 
 
 def _generate_credential(name: str) -> str:
