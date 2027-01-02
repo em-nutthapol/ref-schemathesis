@@ -224,12 +224,15 @@ def test_metadata(ctx):
             "TE": "trailers",
             "grpc-timeout": "1S",
             "X-Trace-Bin": base64.b64encode(b"\x00\x01").decode(),
+            "X-Flag": True,
+            "X-Empty": None,
         },
     )
     assert [(key, value) for key, value in server.calls[-1].metadata if key != "user-agent"] == [
         ("x-schemathesis-testcaseid", case.id),
         ("authorization", "Bearer x"),
         ("x-trace-bin", b"\x00\x01"),
+        ("x-flag", "true"),
     ]
 
 

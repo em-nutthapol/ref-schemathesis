@@ -87,10 +87,14 @@ def test_case_shape(schema):
 
 
 def test_as_transport_kwargs(schema):
-    case = schema["types.Types"]["Edition"].Case(body={"id": 1})
+    case = schema["types.Types"]["Edition"].Case(body={"id": 1}, headers={"x-flag": True, "x-empty": None})
     assert case.as_transport_kwargs(base_url="grpc://127.0.0.1:50051", headers={"authorization": "Bearer 123"}) == {
         "request": b"\x08\x01",
-        "metadata": (("x-schemathesis-testcaseid", case.id), ("authorization", "Bearer 123")),
+        "metadata": (
+            ("x-flag", "true"),
+            ("x-schemathesis-testcaseid", case.id),
+            ("authorization", "Bearer 123"),
+        ),
     }
 
 

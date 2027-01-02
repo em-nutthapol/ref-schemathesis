@@ -43,7 +43,7 @@ from schemathesis.core.parameters import ParameterLocation
 from schemathesis.core.result import Ok, Result
 from schemathesis.core.schema_analysis import SchemaWarning, UnsupportedFieldWarning
 from schemathesis.core.statistic import ApiStatistic, StatefulInference
-from schemathesis.core.transforms import UNRESOLVABLE
+from schemathesis.core.transforms import UNRESOLVABLE, to_wire_string
 from schemathesis.core.transport import CallOutcome, Response, StatusClass
 from schemathesis.filters import FilterUsage, OperationContext
 from schemathesis.generation import GenerationMode
@@ -677,17 +677,19 @@ def request_payload(case: Case) -> bytes:
 
 def request_metadata(case: Case, headers: Mapping[str, Any] | None) -> dict[str, str]:
     """Metadata a call sends: case headers, the test case id, then explicit headers, without reserved keys."""
-    merged = {key.lower(): str(value) for key, value in (case.headers or {}).items()}
+    merged = {key.lower(): value for key, value in (case.headers or {}).items()}
     merged.setdefault(SCHEMATHESIS_TEST_CASE_HEADER.lower(), case.id)
-    merged.update((key.lower(), str(value)) for key, value in (headers or {}).items())
+    merged.update((key.lower(), value) for key, value in (headers or {}).items())
     return filter_metadata(merged)
 
 
 def filter_metadata(headers: Mapping[str, Any]) -> dict[str, str]:
-    """Lowercased metadata without the keys HTTP/2 and gRPC reserve."""
-    lowered = {key.lower(): str(value) for key, value in headers.items()}
+    """Lowercased metadata without the keys HTTP/2 and gRPC reserve, and without `None` values."""
+    lowered = {key.lower(): value for key, value in headers.items()}
     return {
-        key: value for key, value in lowered.items() if key not in EXCLUDED_METADATA and not key.startswith("grpc-")
+        key: to_wire_string(value)
+        for key, value in lowered.items()
+        if value is not None and key not in EXCLUDED_METADATA and not key.startswith("grpc-")
     }
 
 

@@ -100,6 +100,7 @@
 - Unreadable or empty `files` and form `data` in `case.call` for operations declaring other media types.
 - `Cookie` headers replacing declared cookies, or missing from requests to WSGI apps.
 - Runtime error on `Decimal` examples, defaults and enum values in JSON bodies of `from_dict` schemas.
+- Boolean and `None` headers sent as the text `True` and `None` to gRPC targets.
 - Runtime error on `files` passed to `case.call` for WSGI apps.
 - Object values lost and `encoding` ignored in `application/x-www-form-urlencoded` forms behind `$ref` to `allOf` with `$ref`.
 - Runtime error on `requests` auth objects passed as `auth` to `case.call` for WSGI apps.
