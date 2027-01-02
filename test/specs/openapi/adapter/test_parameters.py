@@ -27,9 +27,9 @@ def make_user_schema(is_loose=False, **properties):
 # The User JSON Schema shared by all spec versions.
 USER_JSONSCHEMA = make_user_schema(middle_name={"anyOf": [{"type": "string"}, {"type": "null"}]})
 # A form field cannot send `null`, so form bodies generate none.
-USER_FORM_JSONSCHEMA = make_user_schema(middle_name={"anyOf": [{"type": "string"}]})
+USER_FORM_JSONSCHEMA = make_user_schema(middle_name={"type": "string"})
 USER_FORM_JSONSCHEMA_WITH_FILE = make_user_schema(
-    middle_name={"anyOf": [{"type": "string"}]}, scan={"type": "string", "format": "binary"}
+    middle_name={"type": "string"}, scan={"type": "string", "format": "binary"}
 )
 OPEN_API_2_USER_FORM_PARAMETERS = [
     {"name": "first_name", "in": "formData", "required": True, "type": "string"},

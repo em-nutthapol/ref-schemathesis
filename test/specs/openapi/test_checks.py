@@ -4148,12 +4148,19 @@ def test_negative_data_rejection_reads_forms_with_shared_branches(ctx, media_typ
 @pytest.mark.parametrize(("count", "reported"), [("5", False), ("x", True)], ids=["valid", "invalid"])
 @pytest.mark.parametrize(
     "schema",
-    [COUNTED_NAME, {"allOf": [COUNTED_NAME]}, {"$ref": "#/components/schemas/CountedName"}],
-    ids=["root", "all-of", "behind-reference"],
+    [
+        COUNTED_NAME,
+        {"allOf": [COUNTED_NAME]},
+        {"$ref": "#/components/schemas/CountedName"},
+        {"$ref": "#/components/schemas/OptionalName"},
+        {"anyOf": [COUNTED_NAME, {"type": "null"}], "properties": {"tag": {"type": "string"}}},
+    ],
+    ids=["root", "all-of", "behind-reference", "optional-behind-reference", "optional-next-to-properties"],
 )
 @pytest.mark.parametrize("media_type", [MULTIPART, URLENCODED])
 def test_negative_data_rejection_reads_form_fields_next_to_references(ctx, media_type, schema, count, reported):
-    components = {"schemas": {"Name": NAME, "CountedName": COUNTED_NAME}}
+    optional_name = {"anyOf": [{"$ref": "#/components/schemas/CountedName"}, {"type": "null"}]}
+    components = {"schemas": {"Name": NAME, "CountedName": COUNTED_NAME, "OptionalName": optional_name}}
     operation = _load_form_operation(ctx, media_type, schema=schema, components=components, version="3.1.0")
     case = operation.Case(
         _meta=build_metadata(body=GenerationMode.NEGATIVE, generation_modes=[GenerationMode.NEGATIVE]),
@@ -4208,6 +4215,9 @@ ADDRESS = {
         ({"type": "object", "additionalProperties": {"type": "string"}}, None, {"city": 7}, False),
         ({"allOf": [ADDRESS]}, None, {"zip": 5, "city": 7}, False),
         ({"allOf": [ADDRESS]}, None, {"zip": "x"}, True),
+        ({**ADDRESS, "nullable": True}, None, {"zip": "x"}, True),
+        ({**ADDRESS, "nullable": True}, DEEP_OBJECT, {"zip": 5, "city": 7}, False),
+        ({"$ref": "#/components/schemas/OptionalAddress"}, DEEP_OBJECT, {"zip": 5, "city": 7}, False),
     ],
     ids=[
         "members-apart",
@@ -4223,11 +4233,19 @@ ADDRESS = {
         "any-members",
         "all-of",
         "all-of-wrong-member",
+        "nullable-wrong-member",
+        "nullable-deep-object",
+        "referenced-nullable-deep-object",
     ],
 )
 def test_negative_data_rejection_reads_form_objects_as_sent(ctx, required, schema, encoding, address, reported):
     operation = _load_form_operation(
-        ctx, URLENCODED, {"address": schema}, encoding and {"address": encoding}, required=required
+        ctx,
+        URLENCODED,
+        {"address": schema},
+        encoding and {"address": encoding},
+        required=required,
+        components={"schemas": {"OptionalAddress": {**ADDRESS, "nullable": True}}},
     )
     case = operation.Case(
         _meta=build_metadata(body=GenerationMode.NEGATIVE, generation_modes=[GenerationMode.NEGATIVE]),
@@ -4245,8 +4263,16 @@ def test_negative_data_rejection_reads_form_objects_as_sent(ctx, required, schem
         ({"$ref": "#/components/schemas/Contact", "properties": {"address": ADDRESS}}, False),
         ({"allOf": [{"$ref": "#/components/schemas/Contact", "properties": {"address": ADDRESS}}]}, False),
         ({"$ref": "#/components/schemas/Name", "properties": {"address": ADDRESS}}, False),
+        ({"anyOf": [{"$ref": "#/components/schemas/Contact"}, {"type": "null"}]}, False),
     ],
-    ids=["closed", "missing-required", "next-to-reference", "next-to-reference-in-branch", "only-next-to-reference"],
+    ids=[
+        "closed",
+        "missing-required",
+        "next-to-reference",
+        "next-to-reference-in-branch",
+        "only-next-to-reference",
+        "optional",
+    ],
 )
 def test_negative_data_rejection_reads_objects_of_extended_forms(ctx, schema, reported):
     contact = {

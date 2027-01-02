@@ -28,11 +28,13 @@ from schemathesis.core.jsonschema import (
     make_validator,
     passes_validator,
     property_schemas,
+    resolve_non_null_keeping_bundle,
     resolve_ref_in_bundle_of,
     resolve_ref_in_own_bundle,
     resolve_ref_keeping_bundle,
     schema_with_bundle,
     try_make_validator,
+    without_null,
 )
 from schemathesis.core.jsonschema.bundler import BUNDLE_STORAGE_KEY, BundleCache, without_bundle
 from schemathesis.core.jsonschema.resolver import Resolver
@@ -1565,7 +1567,7 @@ class OpenApiParameter(OpenApiComponent):
         schema = super()._build_schema(optimize=optimize)
         # A path segment has no text form for null: the text "null" is a string. A `content` parameter sends JSON.
         if "schema" in self.definition and self.location is ParameterLocation.PATH:
-            schema = _without_null(schema)
+            schema = without_null(schema) if isinstance(schema, dict) else schema
         bounds = self.wire_bounds
         if bounds and isinstance(schema, dict):
             schema = {**schema, **bounds}
@@ -1613,59 +1615,49 @@ def _resolve_form_part(
     return schema
 
 
-def _without_null_fields(schema: JsonSchema) -> JsonSchema:
-    """Form body schema whose fields allow no `null`: a form field sends text, and the text "null" is a string."""
+def _without_null_in_form(schema: JsonSchema) -> JsonSchema:
+    """Form body schema without `null`: a form always has fields, and the text "null" in a field is a string."""
     if not isinstance(schema, dict):
         return schema
     bundled = schema.get(BUNDLE_STORAGE_KEY)
     if not isinstance(bundled, dict):
-        return _without_null_properties(schema, None, set())
+        return _drop_null(schema, None, set(), is_field=False)
     bundled = dict(bundled)
-    return {**_without_null_properties(schema, bundled, set()), BUNDLE_STORAGE_KEY: bundled}
+    return {**_drop_null(schema, bundled, set(), is_field=False), BUNDLE_STORAGE_KEY: bundled}
 
 
-def _without_null_properties(
-    schema: JsonSchemaObject, bundled: dict[str, JsonSchema] | None, visited: set[str]
+def _drop_null(
+    schema: JsonSchemaObject,
+    bundled: dict[str, JsonSchema] | None,
+    visited: set[tuple[str, bool]],
+    *,
+    is_field: bool,
 ) -> JsonSchemaObject:
-    """`schema` and its `allOf` branches without `null` in their properties; referenced branches change in `bundled`."""
+    """A form or field schema and its `allOf` branches without `null`; referenced schemas change in `bundled`."""
+    schema = without_null(schema)
     name = bundled_name(schema.get("$ref"))
     if name is not None and bundled is not None:
         target = bundled.get(name)
-        if isinstance(target, dict) and name not in visited:
-            visited.add(name)
-            bundled[name] = _without_null_properties(target, bundled, visited)
+        if isinstance(target, dict) and (name, is_field) not in visited:
+            visited.add((name, is_field))
+            bundled[name] = _drop_null(target, bundled, visited, is_field=is_field)
         return schema
     properties = schema.get("properties")
-    if isinstance(properties, dict):
-        schema = {**schema, "properties": {field: _without_null(subschema) for field, subschema in properties.items()}}
+    if not is_field and isinstance(properties, dict):
+        fields = {
+            field: _drop_null(subschema, bundled, visited, is_field=True) if isinstance(subschema, dict) else subschema
+            for field, subschema in properties.items()
+        }
+        schema = {**schema, "properties": fields}
     branches = schema.get("allOf")
     if isinstance(branches, list):
         schema = {
             **schema,
             "allOf": [
-                _without_null_properties(branch, bundled, visited) if isinstance(branch, dict) else branch
+                _drop_null(branch, bundled, visited, is_field=is_field) if isinstance(branch, dict) else branch
                 for branch in branches
             ],
         }
-    return schema
-
-
-def _without_null(schema: JsonSchema) -> JsonSchema:
-    """`schema` without its `null` alternative; as is when `null` is all it allows."""
-    if not isinstance(schema, dict):
-        return schema
-    types = schema.get("type")
-    if isinstance(types, list) and "null" in types and len(types) > 1:
-        schema = {**schema, "type": [ty for ty in types if ty != "null"]}
-    enum = schema.get("enum")
-    if isinstance(enum, list) and None in enum and len(enum) > 1:
-        schema = {**schema, "enum": [value for value in enum if value is not None]}
-    for keyword in ("anyOf", "oneOf"):
-        branches = schema.get(keyword)
-        if isinstance(branches, list) and {"type": "null"} in branches:
-            remaining = [branch for branch in branches if branch != {"type": "null"}]
-            if remaining:
-                schema = {**schema, keyword: remaining}
     return schema
 
 
@@ -1728,7 +1720,7 @@ class OpenApiBody(OpenApiComponent):
     def _build_schema(self, *, optimize: bool) -> JsonSchema:
         def build() -> JsonSchema:
             schema = super(OpenApiBody, self)._build_schema(optimize=optimize)
-            return _without_null_fields(schema) if media_types.is_form(self.media_type) else schema
+            return _without_null_in_form(schema) if media_types.is_form(self.media_type) else schema
 
         return self._shared(("generation", optimize), build)
 
@@ -1767,11 +1759,17 @@ class OpenApiBody(OpenApiComponent):
 
     @property
     def resolved_schema(self) -> dict[str, Any] | None:
-        """The declared schema with a root `$ref` into the bundle followed, or `None` for a boolean or missing one."""
+        """The declared schema with a root `$ref` into the bundle followed, or `None` for a boolean or missing one.
+
+        A form is never `null`, so its schema is the other alternative.
+        """
         schema = self.definition.get("schema")
         if not isinstance(schema, dict):
             return None
-        return resolve_ref_keeping_bundle(schema, ref_siblings_apply=self.adapter.ref_siblings_apply)
+        resolve = (
+            resolve_non_null_keeping_bundle if media_types.is_form(self.media_type) else resolve_ref_keeping_bundle
+        )
+        return resolve(schema, ref_siblings_apply=self.adapter.ref_siblings_apply)
 
     @property
     def form_properties(self) -> dict[str, Any]:

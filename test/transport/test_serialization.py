@@ -2433,15 +2433,21 @@ def test_multipart_binary_field_filename_extension(ctx, value, expected_filename
     ],
     ids=["inline", "ref", "ref-items", "ref-array"],
 )
-@pytest.mark.parametrize("body_is_ref", [False, True], ids=["inline-body", "ref-body"])
-def test_multipart_binary_property_filename_behind_ref(ctx, body_is_ref, property_schema, value, expected):
+@pytest.mark.parametrize(
+    "body_schema",
+    [
+        None,
+        {"$ref": "#/components/schemas/Upload"},
+        {"anyOf": [{"$ref": "#/components/schemas/Upload"}, {"type": "null"}]},
+    ],
+    ids=["inline-body", "ref-body", "optional-body"],
+)
+def test_multipart_binary_property_filename_behind_ref(ctx, body_schema, property_schema, value, expected):
     upload = {"type": "object", "properties": {"file": property_schema}}
     operation = ctx.openapi.load_operation(
         "POST /upload",
         {
-            "requestBody": ctx.openapi.request_body(
-                {"$ref": "#/components/schemas/Upload"} if body_is_ref else upload, media_type="multipart/form-data"
-            ),
+            "requestBody": ctx.openapi.request_body(body_schema or upload, media_type="multipart/form-data"),
         },
         components={
             "schemas": {

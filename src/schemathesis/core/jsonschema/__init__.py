@@ -440,6 +440,39 @@ def resolve_ref_keeping_bundle(schema: dict[str, Any], *, ref_siblings_apply: bo
     )
 
 
+def resolve_non_null_keeping_bundle(schema: JsonSchemaObject, *, ref_siblings_apply: bool = True) -> JsonSchemaObject:
+    """Like `resolve_ref_keeping_bundle`, for what `schema` allows besides `null`."""
+    resolved = resolve_ref_keeping_bundle(schema, ref_siblings_apply=ref_siblings_apply)
+    return resolve_ref_keeping_bundle(without_null(resolved), ref_siblings_apply=ref_siblings_apply)
+
+
+def without_null(schema: JsonSchemaObject) -> JsonSchemaObject:
+    """`schema` without its `null` alternative; as is when it has none or allows nothing else."""
+    types = schema.get("type")
+    if isinstance(types, list) and "null" in types and len(types) > 1:
+        schema = {**schema, "type": [ty for ty in types if ty != "null"]}
+    enum = schema.get("enum")
+    if isinstance(enum, list) and None in enum and len(enum) > 1:
+        schema = {**schema, "enum": [value for value in enum if value is not None]}
+    for keyword in ("anyOf", "oneOf"):
+        branches = schema.get(keyword)
+        if isinstance(branches, list) and {"type": "null"} in branches:
+            remaining = [branch for branch in branches if branch != {"type": "null"}]
+            if len(remaining) == 1 and isinstance(remaining[0], dict):
+                schema = _with_only_branch(schema, keyword, remaining[0])
+            elif remaining:
+                schema = {**schema, keyword: remaining}
+    return schema
+
+
+def _with_only_branch(schema: JsonSchemaObject, keyword: str, branch: JsonSchemaObject) -> JsonSchemaObject:
+    """`schema` whose combinator `keyword` has a single `branch`, written without the combinator."""
+    others = {key: value for key, value in schema.items() if key != keyword}
+    if others.keys() <= {BUNDLE_STORAGE_KEY}:
+        return {**branch, **others}
+    return merge_keywords(others, {"allOf": [branch]})
+
+
 def resolve_ref_in_bundle_of(
     schema: dict[str, Any], root_schema: dict[str, Any], *, ref_siblings_apply: bool = True
 ) -> dict[str, Any]:
@@ -625,6 +658,8 @@ __all__ = [
     "resolve_ref_with_siblings",
     "resolve_bare_ref_keeping_bundle",
     "resolve_ref_keeping_bundle",
+    "resolve_non_null_keeping_bundle",
+    "without_null",
     "resolve_ref_in_bundle_of",
     "bundle",
     "schema_with_bundle",

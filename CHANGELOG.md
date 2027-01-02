@@ -102,6 +102,7 @@
 - Runtime error on `Decimal` examples, defaults and enum values in JSON bodies of `from_dict` schemas.
 - Runtime error on `files` passed to `case.call` for WSGI apps.
 - Object values lost and `encoding` ignored in `application/x-www-form-urlencoded` forms behind `$ref` to `allOf` with `$ref`.
+- Uploads sent without a filename when the schema of a `multipart/form-data` body allows `null`.
 - Runtime error on `requests` auth objects passed as `auth` to `case.call` for WSGI apps.
 - Generated cookie values with `%XX` sent unencoded, e.g. `a%3Bb` read by servers as `a;b`.
 - Booleans sent as `True` and missing `null` values in undeclared `application/x-www-form-urlencoded` bodies.
@@ -166,6 +167,7 @@
 - False positive `ignored_auth` when a hook changes a header set via `--header` or config.
 - False positive `negative_data_rejection` for repeated members of query objects when one value is valid.
 - False positive `negative_data_rejection` for `application/x-www-form-urlencoded` bodies with array fields.
+- False positive `negative_data_rejection` for valid form bodies whose schema allows `null`.
 - False positive `negative_data_rejection` for `414` responses to long URLs. [#6877](https://github.com/schemathesis/schemathesis/issues/6877)
 - Missed `negative_data_rejection` failures in the coverage phase for operations with several query parameters.
 - Runtime error on JSON response headers with lone surrogates, like `"\ud800"`.

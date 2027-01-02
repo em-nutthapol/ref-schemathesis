@@ -11,11 +11,12 @@ import jsonschema_rs
 from schemathesis.core import media_types
 from schemathesis.core.jsonschema import (
     collect_object_properties,
+    resolve_non_null_keeping_bundle,
     resolve_ref_in_bundle_of,
     resolve_ref_keeping_bundle,
     schema_with_bundle,
 )
-from schemathesis.core.jsonschema.types import declares_type
+from schemathesis.core.jsonschema.types import JsonSchema, declares_type
 from schemathesis.core.parameters import RAW_QUERY_STRING_KEY, DelimitedValue, RawQueryString
 from schemathesis.core.transforms import to_wire_text
 from schemathesis.transport.serialization import Binary, encode_cookie_text
@@ -249,9 +250,11 @@ def _build_urlencoded_serializer(
 def urlencoded_field_definitions(media_type_object: Any, *, ref_siblings_apply: bool) -> list[dict[str, Any]]:
     """Properties of an urlencoded form as the query parameters they are written like."""
     schema = media_type_object.get("schema", {}) if isinstance(media_type_object, Mapping) else {}
-    properties = (
-        collect_object_properties(schema, ref_siblings_apply=ref_siblings_apply)[0] if isinstance(schema, dict) else {}
-    )
+    properties: Mapping[str, JsonSchema] = {}
+    if isinstance(schema, dict):
+        # A form is never `null`, so its fields are those of the other alternative.
+        schema = resolve_non_null_keeping_bundle(schema, ref_siblings_apply=ref_siblings_apply)
+        properties, _ = collect_object_properties(schema, ref_siblings_apply=ref_siblings_apply)
     encoding = media_type_object.get("encoding", {}) if isinstance(media_type_object, Mapping) else {}
     definitions = []
     if isinstance(properties, Mapping):
