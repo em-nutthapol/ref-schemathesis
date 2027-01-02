@@ -491,16 +491,38 @@ def test_har_response_mime_type_and_redirect_url(ctx, cli, cassette_path):
 
 
 @pytest.mark.parametrize(
-    ("charset", "body", "text"),
-    [("latin-1", '"\xe9"'.encode("latin-1"), '"\xe9"'), ("bogus-xyz", b'"\xc3\xa9"', '"\xe9"')],
-    ids=["latin-1", "unknown-charset"],
+    ("content_type", "body", "args", "har_text", "vcr_body"),
+    [
+        (
+            "application/json; charset=latin-1",
+            '"\xe9"'.encode("latin-1"),
+            (),
+            '"\xe9"',
+            {"encoding": "latin-1", "string": '"\xe9"'},
+        ),
+        (
+            "application/json; charset=bogus-xyz",
+            b'"\xc3\xa9"',
+            (),
+            '"\xe9"',
+            {"encoding": "bogus-xyz", "string": '"\xe9"'},
+        ),
+        (
+            "application/octet-stream",
+            b"\xff\x00",
+            ("--report-preserve-bytes",),
+            "/wA=",
+            {"encoding": "ASCII-8BIT", "base64_string": "/wA="},
+        ),
+    ],
+    ids=["latin-1", "unknown-charset", "no-charset-base64"],
 )
-def test_response_body_charset_in_reports(ctx, cli, cassette_path, charset, body, text):
+def test_response_body_charset_in_reports(ctx, cli, cassette_path, content_type, body, args, har_text, vcr_body):
     app = ctx.openapi.make_flask_app({"/api/text": {"get": {}}})
 
     @app.route("/api/text")
     def text_body():
-        return flask.Response(body, content_type=f"application/json; charset={charset}")
+        return flask.Response(body, content_type=content_type)
 
     har_path = cassette_path.with_suffix(".har")
     cli.run_openapi_app(
@@ -510,10 +532,13 @@ def test_response_body_charset_in_reports(ctx, cli, cassette_path, charset, body
         "--max-examples=1",
         "--phases=fuzzing",
         "--mode=positive",
+        *args,
     )
-    assert [entry["response"]["content"]["text"] for entry in load_json_or_fail(har_path)["log"]["entries"]] == [text]
+    assert [entry["response"]["content"]["text"] for entry in load_json_or_fail(har_path)["log"]["entries"]] == [
+        har_text
+    ]
     assert [interaction["response"]["body"] for interaction in load_cassette(cassette_path)["http_interactions"]] == [
-        {"encoding": charset, "string": text}
+        vcr_body
     ]
 
 

@@ -71,8 +71,10 @@ class VcrWriter(StreamWriter):
 
             def write_response_body(response: Response) -> None:
                 if response.encoded_body is not None:
+                    # The cassette format names raw bytes without a known charset `ASCII-8BIT`.
+                    encoding = response.encoding or "ASCII-8BIT"
                     stream.write(
-                        f"    body:\n      encoding: '{_escape_single_quoted(str(response.encoding))}'\n      base64_string: '{response.encoded_body}'"
+                        f"    body:\n      encoding: '{_escape_single_quoted(encoding)}'\n      base64_string: '{response.encoded_body}'"
                     )
         else:
 
