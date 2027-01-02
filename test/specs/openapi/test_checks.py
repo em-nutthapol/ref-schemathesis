@@ -87,6 +87,9 @@ from test.utils import EventStream, check_context, make_case, run_given, shared_
         ("/user/{id}", {"id": "123"}, "/users/{id}", {"id": "456"}, False),
         ("/users/{id}", {"id": "123"}, "/user/{id}", {"id": "123"}, True),
         ("/users/{id}", {"id": "123"}, "/user/{id}", {"id": "456"}, False),
+        ("/companies/{id}", {"id": "123"}, "/company/{id}", {"id": "123"}, True),
+        ("/address/{id}", {"id": "123"}, "/addresses/{id}", {"id": "123"}, True),
+        ("/leases/{id}", {"id": "123"}, "/lease/{id}", {"id": "123"}, True),
         ("/users/{id}/", {"id": "123"}, "/users/{id}", {"id": "123"}, True),
         ("/users/{id}/", {"id": "123"}, "/users/{id}", {"id": "456"}, False),
         ("/users/{id}", {"id": "123"}, "/users/{id}/", {"id": "123"}, True),
@@ -7089,6 +7092,33 @@ def test_use_after_free_skips_recreation_via_put(ctx, response_factory, put_stat
     )
 
     assert use_after_free(context, put_response, put_case) is None
+
+
+def test_use_after_free_skips_recreation_via_plural_path(ctx, response_factory):
+    schema = ctx.openapi.load_schema(
+        {
+            "/companies": {"post": {"responses": {"201": {"description": "Created"}}}},
+            "/company/{id}": {
+                "parameters": [ctx.openapi.parameter("path", "id", {"type": "string"})],
+                "get": {"responses": {"200": {"description": "OK"}}},
+                "delete": {"responses": {"204": {"description": "Deleted"}}},
+            },
+        }
+    )
+    create_case = schema["/companies"]["POST"].Case()
+    delete_case = schema["/company/{id}"]["DELETE"].Case(path_parameters={"id": "1"})
+    recreate_case = schema["/companies"]["POST"].Case()
+    get_case = schema["/company/{id}"]["GET"].Case(path_parameters={"id": "1"})
+
+    context, get_response = _record_steps(
+        response_factory,
+        (create_case, None, 201),
+        (delete_case, create_case, 204),
+        (recreate_case, None, 201),
+        (get_case, delete_case, 200),
+    )
+
+    assert use_after_free(context, get_response, get_case) is None
 
 
 _RECREATION_SCHEMA = {

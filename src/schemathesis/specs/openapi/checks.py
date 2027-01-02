@@ -1532,6 +1532,8 @@ _PATH_VARIABLE = re.compile(r"\{([^{}]+)\}")
 
 
 def _is_prefix_operation(prefix: ResourcePath, path: ResourcePath) -> bool:
+    from schemathesis.specs.openapi.stateful.dependencies.naming import to_singular
+
     prefix_parts = prefix.value.rstrip("/").split("/")
     path_parts = path.value.rstrip("/").split("/")
 
@@ -1545,7 +1547,11 @@ def _is_prefix_operation(prefix: ResourcePath, path: ResourcePath) -> bool:
             # A custom method like `{id}:cancel` acts on the resource named before the colon.
             if target != resource and not target.startswith(f"{resource}:"):
                 return False
-        elif prefix_part != path_part and prefix_part.rstrip("s") != path_part.rstrip("s"):
+        elif (
+            prefix_part != path_part
+            and prefix_part.rstrip("s") != path_part.rstrip("s")
+            and to_singular(prefix_part) != to_singular(path_part)
+        ):
             return False
 
     return True
