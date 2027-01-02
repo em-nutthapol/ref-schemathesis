@@ -689,7 +689,7 @@ def _write_text_node(buffer: StringIO, value: JsonValue, options: dict[str, Any]
         return False
     # Text cannot hold a null, so it is left out
     if value is not None:
-        buffer.write(escape_xml(value) if node_type == "text" else _cdata_section(value))
+        buffer.write(escape_xml(value) if node_type == "text" else cdata_section(value))
     return True
 
 
@@ -730,10 +730,14 @@ def _drop_invalid_xml_characters(text: str) -> str:
     return XML_FORBIDDEN_CHARACTERS_RE.sub("", text)
 
 
-def _cdata_section(value: JsonValue) -> str:
+def cdata_section(value: JsonValue) -> str:
+    """Write a scalar as a CDATA section, or as escaped text if it has a carriage return."""
+    text = _drop_invalid_xml_characters(to_wire_string(value))
+    # Parsers read a carriage return in a section as a line feed, and a section has no escapes
+    if "\r" in text:
+        return escape_xml(text)
     # A CDATA section cannot contain its own terminator, so each `]]>` is split across two sections
-    text = _drop_invalid_xml_characters(to_wire_string(value)).replace("]]>", "]]]]><![CDATA[>")
-    return f"<![CDATA[{text}]]>"
+    return f"<![CDATA[{text.replace(']]>', ']]]]><![CDATA[>')}]]>"
 
 
 def escape_xml(value: JsonValue) -> str:

@@ -96,6 +96,7 @@
 - `params` of a `requests.Session` ignored in `case.call` for ASGI and WSGI apps.
 - Runtime errors and wrong `Content-Type` for `data` in multipart `case.call` requests to WSGI apps.
 - XML names, attributes and text nodes declared under `prefixItems` ignored in request bodies.
+- Carriage returns reaching the server as line feeds in XML request bodies with `nodeType: cdata`.
 - Credentials sent by `case.call(auth=None)` and `case.call_and_validate(auth=None)`.
 - Unreadable or empty `files` and form `data` in `case.call` for operations declaring other media types.
 - `Cookie` headers replacing declared cookies, or missing from requests to WSGI apps.

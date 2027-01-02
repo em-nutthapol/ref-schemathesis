@@ -3734,6 +3734,17 @@ ALTERNATIVES = [
             {
                 "type": "object",
                 "xml": {"name": "item"},
+                "properties": {"note": {"type": "string", "xml": {"nodeType": "cdata"}}},
+            },
+            {},
+            "3.2.0",
+            {"note": "a<b\r\n]]>\rc\x01"},
+            b"<item>a&lt;b&#13;\n]]&gt;&#13;c</item>",
+        ),
+        (
+            {
+                "type": "object",
+                "xml": {"name": "item"},
                 "properties": {"note": {"type": "string", "xml": {"nodeType": "text"}}},
             },
             {},
@@ -4234,6 +4245,7 @@ ALTERNATIVES = [
         "node-type-element-array",
         "node-type-text",
         "node-type-cdata",
+        "node-type-cdata-carriage-return-kept",
         "node-type-text-container-written-as-element",
         "node-type-none-object",
         "node-type-none-object-attribute-and-text",

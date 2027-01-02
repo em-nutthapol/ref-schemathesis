@@ -11,7 +11,7 @@ from xml.sax.saxutils import unescape
 from hypothesis import strategies as st
 
 from schemathesis.specs.soap.rare_values import RarelyFrom
-from schemathesis.transport.serialization import escape_xml
+from schemathesis.transport.serialization import cdata_section, escape_xml
 
 if TYPE_CHECKING:
     from hypothesis.strategies import SearchStrategy
@@ -21,16 +21,9 @@ _TEXT = re.compile(r"(?<=>)[^<]+(?=<)")
 _ENTITIES = {"&quot;": '"', "&apos;": "'", "&#13;": "\r"}
 
 
-def _cdata(text: str) -> str:
-    # Parsers read a carriage return in a section as a line feed.
-    if "\r" in text:
-        return escape_xml(text)
-    return f"<![CDATA[{text.replace(']]>', ']]]]><![CDATA[>')}]]>"
-
-
 def _cdata_after_text(text: str) -> str:
     middle = len(text) // 2
-    return escape_xml(text[:middle]) + _cdata(text[middle:])
+    return escape_xml(text[:middle]) + cdata_section(text[middle:])
 
 
 def _comment(text: str) -> str:
@@ -50,7 +43,7 @@ FORM_DESCRIPTIONS = {
     "character-references": "text written as character references",
 }
 _FORMS: dict[str, Callable[[str], str]] = {
-    "cdata": _cdata,
+    "cdata": cdata_section,
     "cdata-after-text": _cdata_after_text,
     "comment": _comment,
     "character-references": _character_references,
