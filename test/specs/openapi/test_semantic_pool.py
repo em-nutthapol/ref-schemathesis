@@ -422,6 +422,29 @@ def test_consumer_walker_reads_keywords_next_to_references():
     }
 
 
+@pytest.mark.parametrize(
+    ("earlier", "later", "expected"),
+    [
+        ({"type": "string", "format": "email"}, {"description": "Contact"}, [(("value",), "email")]),
+        ({"$ref": "#/x-bundled/Email"}, {"description": "Contact"}, [(("value",), "email")]),
+        ({"type": "string", "format": "email"}, {"not": {}}, []),
+        ({"not": {}}, {"type": "string", "format": "email"}, []),
+        (
+            {"type": "object", "properties": {"work": {"type": "string", "format": "email"}}},
+            {"properties": {"home": {"type": "string", "format": "email"}}},
+            [(("value", "work"), "email"), (("value", "home"), "email")],
+        ),
+    ],
+    ids=["inline", "reference", "forbidden-by-later", "forbidden-by-earlier", "object"],
+)
+def test_consumer_walker_reads_every_declaration_of_a_property(earlier, later, expected):
+    schema = {
+        "allOf": [{"properties": {"value": earlier}}, {"properties": {"value": later}}],
+        BUNDLE_STORAGE_KEY: {"Email": {"type": "string", "format": "email"}},
+    }
+    assert [(leaf.path, leaf.format) for leaf in iter_consumer_leaves(schema)] == expected
+
+
 def test_consumer_walker_includes_uuid_descriptors():
     # The index gates by allowlist; consumer descriptors stay symmetric, so lookup returns empty.
     schema = {"type": "object", "properties": {"id": {"type": "string", "format": "uuid"}}}

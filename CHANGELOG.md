@@ -49,6 +49,7 @@
 - Fuzzing phase ending after about 30 requests on operations with varied XML responses.
 - `Cannot generate test data` errors after the API rejects an enum value inside a nested object.
 - Runtime error on `examples` entries whose `$ref` points to a number or `null`.
+- Examples lost when `allOf` members repeat a property, nest another `allOf` or declare `required`.
 - Fuzzing trying a known resource, like the authenticated user, in only one operation.
 - Missing coverage-phase test cases on operations where generation fails partway, like on unknown GraphQL scalars.
 - Startup hangs on schemas where many `oneOf`, `anyOf` or `allOf` branches refer to the same schemas.

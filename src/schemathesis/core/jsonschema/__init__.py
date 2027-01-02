@@ -523,12 +523,9 @@ def merge_keywords(schema: JsonSchemaObject, other: JsonSchemaObject) -> JsonSch
     for key, value in schema.items():
         existing = merged.get(key)
         if key == "properties" and isinstance(existing, dict) and isinstance(value, dict):
-            repeated = {
-                name: merge_keywords(subschema, existing[name])
-                for name, subschema in value.items()
-                if isinstance(subschema, dict) and isinstance(existing.get(name), dict)
+            merged[key] = existing | {
+                name: merge_declarations(existing.get(name, True), subschema) for name, subschema in value.items()
             }
-            merged[key] = existing | value | repeated
         elif key == "required" and isinstance(existing, list) and isinstance(value, list):
             # Validators reject repeated names.
             merged[key] = [*value, *(name for name in existing if name not in value)]
@@ -537,6 +534,21 @@ def merge_keywords(schema: JsonSchemaObject, other: JsonSchemaObject) -> JsonSch
         else:
             merged[key] = value
     return merged
+
+
+def merge_declarations(earlier: JsonSchema, later: JsonSchema) -> JsonSchema:
+    """One schema for a property that two `allOf` members declare, with the keywords of the later one on top."""
+    # Members often share a base; merging equal declarations would double the `allOf` inside them at every level.
+    if earlier == later or is_unsatisfiable(earlier):
+        return earlier
+    if is_unsatisfiable(later) or not isinstance(earlier, dict):
+        return later
+    if not isinstance(later, dict):
+        return earlier
+    if "$ref" in earlier or "$ref" in later:
+        # Only the caller can resolve references, and a recursive one has no end.
+        return {"allOf": [earlier, later]}
+    return merge_keywords(later, earlier)
 
 
 def resolve_bare_ref_keeping_bundle(schema: JsonSchemaObject) -> JsonSchemaObject:

@@ -23,6 +23,7 @@ from schemathesis.core.errors import (
 from schemathesis.core.jsonschema import (
     is_valid,
     make_validator_for,
+    merge_declarations,
     merge_ref_siblings,
     passes_validator,
     schema_with_bundle,
@@ -180,6 +181,12 @@ class Scope:
         if not self.path:
             return frozenset()
         return self.index.reachable(schema, self.resolver).intersection(self.path)
+
+    def follow(self, reference: str, target: object, resolver: Resolver) -> Scope:
+        """The scope inside the target of a reference met here."""
+        # Only a schema that leads back to itself can close a cycle.
+        is_recursive = isinstance(target, dict) and reference in self.index.reachable(target, resolver)
+        return replace(self, resolver=resolver, path=(*self.path, reference) if is_recursive else self.path)
 
 
 def merge_kwargs(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
@@ -588,7 +595,7 @@ def _resolve_bundled(schema: dict[str, Any] | bool, scope: Scope) -> tuple[dict[
                 resolved_schema = scope.index.with_siblings(schema, resolved_schema)
 
             # An alias component is itself a `$ref`, so follow the chain to the schema it names.
-            return _resolve_bundled(resolved_schema, replace(scope, resolver=resolver, path=(*scope.path, reference)))
+            return _resolve_bundled(resolved_schema, scope.follow(reference, resolved_schema, resolver))
 
     return schema, scope
 
@@ -636,14 +643,18 @@ def _extend_list_keyword(merged: dict[str, Any], key: str, value: Any) -> None:
     current.extend(value)
 
 
-def _update_properties(merged: dict[str, Any], value: Any) -> None:
+def _update_properties(merged: dict[str, Any], value: Any, scope: Scope) -> None:
     """Update `properties`, ignoring wrongly typed containers on either side."""
     if not isinstance(value, dict):
         return
     current = merged.get("properties")
     if not isinstance(current, dict):
         current = merged["properties"] = {}
-    current.update(value)
+    for name, subschema in value.items():
+        earlier = current.get(name, True)
+        # A property that leads back to a schema it is nested in stays as the reference that closes the cycle.
+        if not (isinstance(earlier, dict) and earlier.get("$ref") in scope.path):
+            current[name] = merge_declarations(earlier, subschema)
 
 
 def _merge_all_of(schema: dict[str, Any], scope: Scope) -> tuple[dict[str, Any], Scope]:
@@ -657,17 +668,28 @@ def _merge_all_of(schema: dict[str, Any], scope: Scope) -> tuple[dict[str, Any],
     return merged, replace(scope, resolver=resolver, path=(*scope.path, *followed))
 
 
+def _resolve_member(member: dict[str, Any], scope: Scope) -> tuple[dict[str, Any], Scope]:
+    member, scope = _resolve_bundled(member, scope)
+    if isinstance(member, dict) and member.get("allOf"):
+        # A member may inherit through `allOf` itself, and its properties belong in the same merge
+        return _merge_all_of(member, scope)
+    return member, scope
+
+
 def _merge_members(schema: dict[str, Any], scope: Scope) -> tuple[dict[str, Any], Scope]:
-    first, expanded_scope = _resolve_bundled(schema["allOf"][0], scope)
+    first, expanded_scope = _resolve_member(schema["allOf"][0], scope)
     # Clone so merging leaves the original schema intact
     merged: dict[str, Any] = deepclone(first) if isinstance(first, dict) else {}
 
     for sub in schema["allOf"][1:]:
         if isinstance(sub, dict):
-            sub, _ = _resolve_bundled(sub, scope)
+            sub, sub_scope = _resolve_member(sub, scope)
+            # A property may lead back to any of the members.
+            followed = sub_scope.path[len(scope.path) :]
+            expanded_scope = replace(expanded_scope, path=(*expanded_scope.path, *followed))
             for key, value in sub.items():
                 if key == "properties":
-                    _update_properties(merged, value)
+                    _update_properties(merged, value, expanded_scope)
                 elif key == "required":
                     _extend_list_keyword(merged, "required", value)
                 elif key == "examples":
@@ -689,15 +711,11 @@ def _merge_members(schema: dict[str, Any], scope: Scope) -> tuple[dict[str, Any]
             # `allOf` is merged, parent examples were yielded, and bundled schemas would recurse forever
             continue
         elif key == "properties":
-            _update_properties(merged, value)
+            _update_properties(merged, value, expanded_scope)
         elif key == "required":
             _extend_list_keyword(merged, "required", value)
         else:
             merged[key] = value
-
-    if merged.get("allOf"):
-        # A member may inherit through `allOf` itself, and its properties belong in the same merge
-        return _merge_members(merged, expanded_scope)
 
     return merged, expanded_scope
 
@@ -943,20 +961,20 @@ def _yield_examples_from_properties(
     walk: ExampleWalk, *, properties: dict[str, Any], required: set[str], scope: Scope
 ) -> Generator[Any, None, None]:
     variants: dict[str, list[Any]] = {}
-    to_generate: dict[str, Any] = {}
+    to_generate: dict[str, list[Any]] = {}
     defaults: dict[str, Any] = {}
 
     for name, subschema in properties.items():
         if isinstance(subschema, dict) and subschema.get("$ref") in scope.path:
             # A cut cycle has no example; a required property draws from its own schema, as an empty one gives `null`.
             if name in required:
-                to_generate[name] = subschema
+                to_generate[name] = [subschema]
             continue
         values: list[Any] = []
         seen: set[str] = set()
         for expanded_schema, expanded_scope in _expand_subschemas(subschema, scope):
             if isinstance(expanded_schema, bool):
-                to_generate[name] = expanded_schema
+                to_generate.setdefault(name, []).append(expanded_schema)
                 continue
 
             if (
@@ -977,7 +995,7 @@ def _yield_examples_from_properties(
                     values.append(value)
 
             if not values:
-                to_generate[name] = expanded_schema
+                to_generate.setdefault(name, []).append(expanded_schema)
                 continue
 
             variants[name] = values
@@ -988,15 +1006,19 @@ def _yield_examples_from_properties(
             variants.setdefault(name, [value])
         operation = walk.operation
         config = operation.schema.config.generation_for(operation=operation, phase="examples")
-        for name, subschema in to_generate.items():
+        for name, expanded in to_generate.items():
             if name in variants:
                 continue
-            if isinstance(subschema, dict):
+            whole = schema_with_bundle(expanded[0], walk.root_schema)
+            # An alternative misses the keywords next to it, so its value may not fit the property.
+            for subschema in reversed(expanded):
                 subschema = schema_with_bundle(subschema, walk.root_schema)
-            generated = _generate_single_example(subschema, config, operation.schema.adapter.jsonschema_validator_cls)
-            if generated is NOT_SET or not is_valid(generated, subschema):
-                continue
-            variants[name] = [generated]
+                generated = _generate_single_example(
+                    subschema, config, operation.schema.adapter.jsonschema_validator_cls
+                )
+                if generated is not NOT_SET and is_valid(generated, whole):
+                    variants[name] = [generated]
+                    break
 
         total_combinations = max(len(v) for v in variants.values())
         for idx in range(total_combinations):
@@ -1071,17 +1093,13 @@ def extract_from_schema(walk: ExampleWalk, schema: dict[str, Any], scope: Scope)
     """Extract all examples from a single schema definition."""
     # This implementation supports only `properties`, `items`, and their `allOf` / `oneOf` / `anyOf` compositions
     schema, scope = _resolve_bundled(schema, scope)
+    if schema.get("allOf"):
+        # Keep the merged references on the path, or a cycle through `allOf` members alone goes unnoticed.
+        schema, scope = _merge_all_of(schema, scope)
 
     properties_to_process = schema.get("properties")
     if not isinstance(properties_to_process, dict):
         properties_to_process = {}
-
-    if schema.get("allOf"):
-        merged, merged_scope = _merge_all_of(schema, scope)
-        if isinstance(merged.get("properties"), dict):
-            properties_to_process = merged["properties"]
-            # Keep the merged references on the path, or a cycle through `allOf` members alone goes unnoticed.
-            scope = merged_scope
 
     # Required fields missing from `properties` get a non-null schema, so a value is generated for each.
     required = _required_names(schema)
@@ -1141,7 +1159,7 @@ def extract_from_schema(walk: ExampleWalk, schema: dict[str, Any], scope: Scope)
 
 
 def _generate_single_example(
-    schema: dict[str, Any],
+    schema: JsonSchema,
     generation_config: GenerationConfig,
     validator_cls: type[jsonschema_rs.Validator],
 ) -> Any:

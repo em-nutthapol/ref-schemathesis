@@ -3791,6 +3791,131 @@ def test_property_examples_under_composition(ctx, body_schema, expected):
     assert _extract_json_body_examples(ctx, body_schema) == expected
 
 
+NAMED = {"properties": {"name": {"type": "string", "example": "base"}}}
+DESCRIBED = {"properties": {"name": {"description": "Shown in lists"}}}
+
+
+@pytest.mark.parametrize(
+    ("body_schema", "expected"),
+    [
+        ({"allOf": [NAMED, DESCRIBED]}, [{"name": "base"}]),
+        ({"allOf": [NAMED], **DESCRIBED}, [{"name": "base"}]),
+        ({"allOf": [NAMED, {"properties": {"name": True}}]}, [{"name": "base"}]),
+        ({"allOf": [{"properties": {"name": True}}, NAMED]}, [{"name": "base"}]),
+        ({"allOf": [NAMED], "properties": {"name": {"example": "child"}}}, [{"name": "child"}]),
+        (
+            {"allOf": [{"properties": {"name": {"$ref": "#/components/schemas/Name"}}}, DESCRIBED]},
+            [{"name": "behind-ref"}],
+        ),
+        (
+            {"allOf": [NAMED, {"properties": {"name": {"$ref": "#/components/schemas/Name"}}}]},
+            [{"name": "base"}, {"name": "behind-ref"}],
+        ),
+        (
+            {
+                "allOf": [
+                    {"properties": {"owner": NAMED}},
+                    {"properties": {"owner": {"properties": {"email": {"type": "string", "example": "a@b.c"}}}}},
+                ]
+            },
+            [{"owner": {"name": "base", "email": "a@b.c"}}],
+        ),
+        (
+            {
+                "allOf": [
+                    {"allOf": [NAMED]},
+                    {"allOf": [{"properties": {"email": {"type": "string", "example": "a@b.c"}}}]},
+                ]
+            },
+            [{"name": "base", "email": "a@b.c"}],
+        ),
+        (
+            {"allOf": [{"properties": {"owner": NAMED}}, {"properties": {"owner": {"properties": {"name": True}}}}]},
+            [{"owner": {"name": "base"}}],
+        ),
+        (
+            {"properties": {"name": {"allOf": [{"allOf": [{"type": "string"}]}, {"example": "later"}]}}},
+            [{"name": "later"}],
+        ),
+        ({"allOf": [NAMED, {"required": ["token"]}]}, [{"name": "base", "token": ANY}]),
+        (
+            {"allOf": [NAMED, {"oneOf": CAT_OR_DOG}]},
+            [{"name": "base", "cat": "meow"}, {"name": "base", "dog": "woof"}],
+        ),
+        ({"allOf": [{"type": "array", "items": {"type": "string", "example": "new"}}, {"minItems": 2}]}, [["new"] * 2]),
+        (
+            {
+                "allOf": [
+                    {"properties": {"name": NAMED["properties"]["name"], "id": {"type": "string", "example": "1"}}},
+                    {"properties": {"id": {"readOnly": True}}},
+                ]
+            },
+            [{"name": "base"}],
+        ),
+    ],
+    ids=[
+        "described-by-member",
+        "described-next-to-all-of",
+        "boolean-in-child",
+        "boolean-in-base",
+        "example-in-member-and-next-to-all-of",
+        "base-behind-ref",
+        "child-behind-ref",
+        "object",
+        "nested-all-of",
+        "boolean-in-nested-object",
+        "example-after-nested-all-of",
+        "required-in-member",
+        "one-of-in-member",
+        "array-in-member",
+        "read-only-in-child",
+    ],
+)
+def test_property_examples_declared_in_several_all_of_members(ctx, body_schema, expected):
+    extracted = _extract_json_body_examples(
+        ctx,
+        body_schema,
+        components={"schemas": {"Name": {"type": "string", "example": "behind-ref"}}},
+    )
+    assert [example["value"] for example in extracted] == expected
+
+
+@pytest.mark.parametrize(
+    "child",
+    [
+        {"$ref": "#/components/schemas/Derived"},
+        {"description": "Nested node"},
+    ],
+    ids=["narrower-reference", "description"],
+)
+def test_recursive_property_declared_in_several_all_of_members(ctx, child):
+    extracted = _extract_json_body_examples(
+        ctx,
+        {"$ref": "#/components/schemas/Derived"},
+        components={
+            "schemas": {
+                "Node": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "example": "root"},
+                        "child": {"$ref": "#/components/schemas/Node"},
+                    },
+                },
+                "Derived": {"allOf": [{"$ref": "#/components/schemas/Node"}, {"properties": {"child": child}}]},
+            }
+        },
+    )
+    assert [example["value"] for example in extracted] == [{"name": "root"}]
+
+
+def test_recursion_through_later_all_of_member(ctx):
+    nested = {"allOf": [{"$ref": "#/components/schemas/Named"}, {"$ref": "#/components/schemas/Linked"}]}
+    extracted = _extract_json_body_examples(
+        ctx, nested, components={"schemas": {"Named": NAMED, "Linked": {"properties": {"next": nested}}}}
+    )
+    assert [example["value"] for example in extracted] == [{"name": "base", "next": {"name": "base"}}]
+
+
 @pytest.mark.parametrize(
     ("body_schema", "expected"),
     [

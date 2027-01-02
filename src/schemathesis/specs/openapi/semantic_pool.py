@@ -7,9 +7,9 @@ import re
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
-from schemathesis.core.jsonschema import get_types, iter_branches, resolve_ref_in_bundle_of
+from schemathesis.core.jsonschema import get_types, iter_branches, merge_keywords, resolve_ref_in_bundle_of
 from schemathesis.core.jsonschema.types import JsonSchemaObject
 from schemathesis.core.transforms import in_content_order
 from schemathesis.specs.openapi.formats import HEADER_FORMAT
@@ -198,15 +198,8 @@ def resolve_combinator(schema: JsonSchemaObject, root: JsonSchemaObject) -> Json
     if len(parts) == 1:
         return parts[0]
     merged: JsonSchemaObject = {}
-    merged_properties: dict[str, Any] = {}
     for part in reversed(parts):
-        for key, value in part.items():
-            if key == "properties" and isinstance(value, dict):
-                merged_properties.update(value)
-            else:
-                merged[key] = value
-    if merged_properties:
-        merged["properties"] = merged_properties
+        merged = merge_keywords(part, merged)
     return merged
 
 
