@@ -13,7 +13,7 @@ from schemathesis import wfc
 from schemathesis.config import SchemathesisConfig
 from schemathesis.core.app_output import inside_application
 from schemathesis.core.errors import LoaderError, LoaderErrorKind
-from schemathesis.core.loaders import load_from_url, prepare_request_kwargs, raise_for_status, require_relative_url
+from schemathesis.core.loaders import load_from_url, require_relative_url
 from schemathesis.hooks import load_with_hooks
 from schemathesis.python import django, wsgi
 
@@ -140,16 +140,12 @@ def from_wsgi(path: str, app: Any, *, config: SchemathesisConfig | None = None, 
 
     """
     require_relative_url(path)
-    prepare_request_kwargs(kwargs)
     client = wsgi.get_client(app)
 
     def download(url: str) -> RemoteDocument:
         from schemathesis.specs.soap.wsdl import RemoteDocument
 
-        with inside_application():
-            response = client.get(url, follow_redirects=True, **kwargs)
-        with django.explain_disallowed_host(app, host=wsgi.HOST):
-            raise_for_status(response)
+        response = wsgi.request_schema(client, "GET", url, **kwargs)
         return RemoteDocument(content=response.get_data(), url=response.request.url)
 
     return _from_application(path, app, host=wsgi.HOST, download=download, config=config)

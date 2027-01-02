@@ -239,6 +239,13 @@ def test_redirect_loop_reported_as_loader_error(app_runner):
         schemathesis.openapi.from_url(url)
 
 
+def test_wsgi_app_redirects_schema_path():
+    app = basic.success().server
+    app.add_url_rule("/schema/", "schema", lambda: redirect("/openapi.json"))
+    schema = schemathesis.openapi.from_wsgi("/schema", app)
+    assert [result.ok().label for result in schema.get_all_operations()] == ["GET /api/success"]
+
+
 def test_wait_for_schema_retries_on_read_timeout(ctx, app_runner):
     # A read timeout is retried within the wait budget, like connection refused or HTTP 503.
     schema = ctx.openapi.build_schema({"/x": {"get": {}}})

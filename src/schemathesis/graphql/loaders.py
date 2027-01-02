@@ -11,7 +11,7 @@ from schemathesis import wfc
 from schemathesis.config import SchemathesisConfig
 from schemathesis.core.app_output import inside_application
 from schemathesis.core.errors import LoaderError, LoaderErrorKind, TooDeeplyNested
-from schemathesis.core.loaders import load_from_url, prepare_request_kwargs, raise_for_status, require_relative_url
+from schemathesis.core.loaders import load_from_url, require_relative_url
 from schemathesis.core.transport import load_json, load_json_lossy
 from schemathesis.hooks import load_with_hooks
 from schemathesis.python import django, wsgi
@@ -77,21 +77,22 @@ def from_wsgi(path: str, app: Any, *, config: SchemathesisConfig | None = None, 
 
     """
     require_relative_url(path)
-    prepare_request_kwargs(kwargs)
     client = wsgi.get_client(app)
+    location = path
 
     def fetch(request_kwargs: dict[str, Any]) -> Any:
-        response = client.post(path=path, **request_kwargs)
-        with django.explain_disallowed_host(app, host=wsgi.HOST):
-            raise_for_status(response)
+        nonlocal location
+        response = wsgi.request_schema(client, "POST", path, **request_kwargs)
+        if response.history:
+            # Test requests go to the schema location and do not follow redirects.
+            location = response.request.path
         return extract_schema_from_response(
             response, lambda r: load_json_lossy(r.get_data(), r.mimetype_params.get("charset", "utf-8"))
         )
 
-    with inside_application():
-        schema = _introspect(fetch, kwargs, path)
+    schema = _introspect(fetch, kwargs, path)
     loaded = _from_dict(schema, config=config, app=app)
-    loaded.location = path
+    loaded.location = location
     return loaded
 
 

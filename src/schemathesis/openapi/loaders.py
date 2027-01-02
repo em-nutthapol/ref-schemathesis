@@ -15,7 +15,7 @@ from schemathesis.core import media_types
 from schemathesis.core.app_output import inside_application
 from schemathesis.core.deserialization import deserialize_yaml
 from schemathesis.core.errors import LoaderError, LoaderErrorKind, TooDeeplyNested
-from schemathesis.core.loaders import load_from_url, prepare_request_kwargs, raise_for_status, require_relative_url
+from schemathesis.core.loaders import load_from_url, require_relative_url
 from schemathesis.core.transforms import replace_decimals, stringify_keys
 from schemathesis.core.transport import decode_lossy, load_json
 from schemathesis.hooks import load_with_hooks
@@ -77,12 +77,7 @@ def from_wsgi(path: str, app: Any, *, config: SchemathesisConfig | None = None, 
 
     """
     require_relative_url(path)
-    prepare_request_kwargs(kwargs)
-    client = wsgi.get_client(app)
-    with inside_application():
-        response = client.get(path=path, **kwargs)
-    with django.explain_disallowed_host(app, host=wsgi.HOST):
-        raise_for_status(response)
+    response = wsgi.request_schema(wsgi.get_client(app), "GET", path, **kwargs)
     content_type = detect_content_type(headers=response.headers, path=path)
     encoding = response.mimetype_params.get("charset", "utf-8")
     schema = load_content(decode_lossy(response.get_data(), encoding), content_type)

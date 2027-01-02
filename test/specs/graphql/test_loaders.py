@@ -4,7 +4,7 @@ from io import StringIO
 import graphql
 import pytest
 import strawberry
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, jsonify, redirect, request
 
 from schemathesis.core.errors import LoaderError
 from schemathesis.generation.hypothesis.examples import generate_many
@@ -39,9 +39,11 @@ def test_graphql_asgi_loader(ctx):
         assert case.call().status_code == 200
 
 
-def test_graphql_wsgi_loader(ctx):
+@pytest.mark.parametrize("path", ["/graphql", "/old"])
+def test_graphql_wsgi_loader(ctx, path):
     api = ctx.graphql.apps.books()
-    schema = loaders.from_wsgi("/graphql", api.wsgi_app)
+    api.wsgi_app.add_url_rule("/old", "old", lambda: redirect("/graphql", code=308), methods=["POST"])
+    schema = loaders.from_wsgi(path, api.wsgi_app)
     strategy = schema["Query"]["getBooks"].as_strategy()
 
     @run_given(strategy, max_examples=1)
