@@ -231,6 +231,7 @@
 - Outdated wording like `422 Unprocessable Entity` in `ignored_auth` and schema loading errors before Python 3.13.
 - Wrong request in errors, reports and `st replay` when the server drops a check's request.
 - Useless reproduce commands flooding the output when an ASGI application fails to start.
+- Extra `Error` test case in JUnit and Allure reports when an operation fails to load.
 - Werkzeug `Authorization` passed as `auth` to `case.call` missing from reproduce commands of failed checks.
 - Flask or Werkzeug clients passed as `session` logged out by generated cookies.
 - HTML report showing `Stopped by user` when a custom event handler fails mid-run.

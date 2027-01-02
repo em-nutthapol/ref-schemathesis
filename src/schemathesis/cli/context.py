@@ -11,6 +11,7 @@ from schemathesis.cli.events import LoadingFinished
 from schemathesis.cli.ext.fs import load_baseline
 from schemathesis.config import ConfigError, ReportFormat
 from schemathesis.core.cache.io import effective_directory
+from schemathesis.core.errors import InvalidSchema
 from schemathesis.core.failures import RUN_CHECKS_LABEL
 from schemathesis.core.transport import HTTP_STATUS_CODES_BY_CLASS, StatusClass, http_status_class
 from schemathesis.engine import StopReason, events
@@ -79,10 +80,13 @@ class BaseExecutionContext:
         return self.config.base_url is not None
 
     def find_operation(self, label: str) -> APIOperation | None:
-        """The operation behind `label`; `None` before the schema is loaded or when no operation has that label."""
+        """The operation behind `label`; `None` if the schema is not loaded or has no valid operation with that label."""
         if self.find_operation_by_label is None:
             return None
-        return self.find_operation_by_label(label)
+        try:
+            return self.find_operation_by_label(label)
+        except InvalidSchema:
+            return None
 
     def status_name(self, status_code: int) -> str | None:
         """Name the protocol gives `status_code`; `None` before the schema is loaded or when the code alone says it."""

@@ -164,6 +164,35 @@ def test_operation_error_reported_once_across_phases(ctx, cli, tmp_path, snapsho
     assert result == snapshot_cli
 
 
+def test_operation_that_fails_to_load_is_one_result(ctx, cli, tmp_path):
+    xml_path = tmp_path / "junit.xml"
+    allure_dir = tmp_path / "allure-results"
+    responses = {"200": {"description": "OK"}}
+    app = ctx.openapi.make_flask_app(
+        {
+            "/broken": {"get": {"parameters": [{"$ref": "#/components/parameters/Missing"}], "responses": responses}},
+            "/users": {"get": {"responses": responses}},
+        }
+    )
+
+    @app.route("/users")
+    def users():
+        return jsonify([])
+
+    cli.run_openapi_app(
+        app, "--max-examples=1", f"--report-junit-path={xml_path}", f"--report-allure-path={allure_dir}"
+    )
+    testcases = ElementTree.parse(xml_path).getroot()[0]
+    assert sorted((testcase.attrib["name"], [child.tag for child in testcase]) for testcase in testcases) == [
+        ("GET /broken", ["error"]),
+        ("GET /users", []),
+    ]
+    assert sorted((item["name"], item["status"]) for item in allure_results(allure_dir)) == [
+        ("GET /broken", "broken"),
+        ("GET /users", "passed"),
+    ]
+
+
 @pytest.mark.skipif(
     platform.system() == "Windows",
     reason="Cover only tracebacks that highlight error positions in every line",

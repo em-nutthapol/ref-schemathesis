@@ -474,7 +474,7 @@ def _finish_with_error(event_queue: Queue, error: Exception, scenario_started: e
             phase=phase,
             label=label,
             status=Status.ERROR,
-            recorder=ScenarioRecorder(label="Error"),
+            recorder=ScenarioRecorder(label=label),
             elapsed_time=0.0,
             skip_reason=None,
             is_final=True,
