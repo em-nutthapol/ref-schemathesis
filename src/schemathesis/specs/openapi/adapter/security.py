@@ -10,8 +10,8 @@ from schemathesis.config._error import ConfigError
 from schemathesis.core.errors import InvalidSchema, SchemathesisError
 from schemathesis.core.jsonschema.resolver import Resolver
 from schemathesis.core.parameters import ParameterLocation, parameter_key
+from schemathesis.core.transport import iter_cookies
 from schemathesis.generation.meta import negated_parameters
-from schemathesis.specs.openapi._auth_retry import parse_cookie_header
 from schemathesis.specs.openapi.adapter.references import maybe_resolve_with_resolver
 from schemathesis.specs.openapi.adapter.validators import ensure_object
 from schemathesis.specs.openapi.auths import (
@@ -211,9 +211,7 @@ class OpenApiSecurity:
         sent.update(parameter_key(ParameterLocation.COOKIE, name) for name in cookies)
         for name, value in headers.items():
             if name.lower() == "cookie" and isinstance(value, str):
-                sent.update(
-                    parameter_key(ParameterLocation.COOKIE, cookie) for cookie in parse_cookie_header(value) or ()
-                )
+                sent.update(parameter_key(ParameterLocation.COOKIE, cookie) for cookie, _ in iter_cookies(value))
         definitions = self.security_definitions
         for requirement in effective_security_requirements(operation, self.raw_schema):
             if not isinstance(requirement, dict):

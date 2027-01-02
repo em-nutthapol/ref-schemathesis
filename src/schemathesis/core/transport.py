@@ -6,7 +6,7 @@ import json
 import re
 import string
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import chain, product
@@ -83,6 +83,13 @@ def has_header(headers: Iterable[str], name: str) -> bool:
 def split_cookie_pairs(header: str) -> list[tuple[str, str, str]]:
     """Name, `=` and value of each part of a `Cookie` header, as written; a part without `=` is all name."""
     return [part.partition("=") for part in header.split(";")]
+
+
+def iter_cookies(header: str) -> Iterator[tuple[str, str]]:
+    """Name and value of each cookie in a `Cookie` header, repeated ones included; other parts are skipped."""
+    for name, separator, value in split_cookie_pairs(header):
+        if separator:
+            yield name.strip(), value.strip()
 
 
 def split_cookie_header(value: object) -> dict[str, str] | None:

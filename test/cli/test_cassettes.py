@@ -327,7 +327,8 @@ def test_cassettes_mark_truncated_response_body(ctx, cli, cassette_path):
     ] == [(LARGE_RESPONSE_BODY[:64].decode(), len(LARGE_RESPONSE_BODY))]
 
 
-def test_har_cookies(ctx, cli, cassette_path):
+@pytest.mark.parametrize("header_name", ["Cookie", "cookie"], ids=["canonical", "lowercase"])
+def test_har_cookies(ctx, cli, cassette_path, header_name):
     app = ctx.openapi.make_flask_app({"/api/cookies": {"get": {}}})
 
     @app.route("/api/cookies")
@@ -341,7 +342,7 @@ def test_har_cookies(ctx, cli, cassette_path):
         app,
         f"--report-har-path={har_path}",
         "-H",
-        "Cookie: theme=dark",
+        f'{header_name}: theme[size]=1; flag; theme="dark"',
         "--max-examples=1",
         "--phases=fuzzing",
         "--mode=positive",
@@ -350,7 +351,12 @@ def test_har_cookies(ctx, cli, cassette_path):
     assert [
         (entry["request"]["cookies"], entry["response"]["cookies"])
         for entry in load_json_or_fail(har_path)["log"]["entries"]
-    ] == [([{"name": "theme", "value": "dark"}], [{"name": "session", "value": "abc", "path": "/"}])]
+    ] == [
+        (
+            [{"name": "theme[size]", "value": "1"}, {"name": "theme", "value": "dark"}],
+            [{"name": "session", "value": "abc", "path": "/"}],
+        )
+    ]
 
 
 # Crash files keep only the first value of a repeated header.

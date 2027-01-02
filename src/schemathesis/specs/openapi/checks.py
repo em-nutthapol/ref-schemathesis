@@ -43,6 +43,7 @@ from schemathesis.core.transport import (
     expand_status_codes,
     has_header,
     is_success_status,
+    iter_cookies,
     response_content_type,
 )
 from schemathesis.generation.case import Case
@@ -72,7 +73,6 @@ from schemathesis.openapi.checks import (
 from schemathesis.specs.openapi._auth_retry import (
     declares_authorization_header,
     get_security_parameters,
-    parse_cookie_header,
     set_invalid_auth,
 )
 from schemathesis.specs.openapi.sent_bodies import (
@@ -1484,10 +1484,8 @@ def _sent_values(request: requests.PreparedRequest, parameter: SecurityParameter
         values = [cookie.value or "" for cookie in jar if cookie.name == name]
         # The `Cookie` header may differ from the cookie jar.
         raw_cookie = request.headers.get("Cookie")
-        # Generated values may render a header the stdlib parser rejects.
-        header_cookies = parse_cookie_header(raw_cookie) if raw_cookie is not None else None
-        if header_cookies is not None and name in header_cookies:
-            values.append(header_cookies[name].value)
+        if raw_cookie is not None:
+            values.extend(value for cookie_name, value in iter_cookies(raw_cookie) if cookie_name == name)
         return values
     return []
 

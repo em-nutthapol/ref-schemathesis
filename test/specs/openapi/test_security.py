@@ -1236,9 +1236,10 @@ def test_no_alternative_credentials_with_openapi_auth_config(ctx, cli):
         (_api_key_or_bearer_app, ["-H", "Authorization: Bearer valid-token"], None),
         (_api_key_or_bearer_app, [], {"headers": {"Authorization": "Bearer valid-token"}}),
         (_cookie_or_bearer_app, ["-H", "Cookie: session=valid"], None),
+        (_cookie_or_bearer_app, ["-H", "Cookie: theme[size]=1; session=valid"], None),
         (_cookie_or_bearer_app, [], {"headers": {"Cookie": "session=valid"}}),
     ],
-    ids=["cli-header", "config-headers", "cli-cookie-header", "config-cookie-header"],
+    ids=["cli-header", "config-headers", "cli-cookie-header", "cli-cookie-with-brackets", "config-cookie-header"],
 )
 def test_no_alternative_credentials_with_configured_headers(ctx, cli, make_app, args, config):
     app, alternative_credentials = make_app(ctx)

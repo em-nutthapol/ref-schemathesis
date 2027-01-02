@@ -221,8 +221,8 @@ def test_validate_response_probes_the_server_that_responded(ctx, app_runner, enf
         ("cookie", "V", {"cookies": {"A": "other"}}, AuthKind.EXPLICIT),
         ("cookie", "V", {"headers": {"Cookie": "A=other"}}, AuthKind.EXPLICIT),
         ("cookie", "V", {"cookies": {"B": "V"}}, None),
-        # A generated value containing `; $` makes the outgoing `Cookie` header unparsable by the stdlib parser.
-        ("cookie", "a; $=b", {"cookies": {"A": "a; $=b"}}, AuthKind.GENERATED),
+        ("cookie", "V", {"headers": {"Cookie": "B[0]=a; flag; A=other"}}, AuthKind.EXPLICIT),
+        ("cookie", "V", {"headers": {"Cookie": "A=other; A=V"}}, AuthKind.EXPLICIT),
         ("cookie", "V", {"headers": {"Cookie": "B=a; $=b"}}, None),
     ],
 )
@@ -263,10 +263,21 @@ def test_remove_auth_from_case(ctx, key, parameters):
         ("session=abc", "session", None),
         # Other cookies stay; only the security one is stripped
         ("session=abc; other=xyz", "session", "other=xyz"),
-        # An unparsable header is dropped, so the retry has no auth cookie
-        ("session=a; $=b", "session", None),
+        ("session=abc; $=b", "session", "$=b"),
+        ("theme[size]=1; flag; session=abc; path=/", "session", "theme[size]=1; flag; path=/"),
+        ('a={"b": "c d"};b="%20";session="a b"', "session", 'a={"b": "c d"};b="%20"'),
+        ("session=abc; lang=en; session=xyz; lang=de;", "session", "lang=en; lang=de"),
+        ("theme[size]=1; SESSION=abc", "session", "theme[size]=1; SESSION=abc"),
     ],
-    ids=["only-param", "mixed", "unparsable"],
+    ids=[
+        "only-param",
+        "mixed",
+        "dollar-in-name",
+        "brackets-in-name",
+        "values-as-written",
+        "repeated-names",
+        "other-letter-case",
+    ],
 )
 def test_remove_auth_strips_cookie_from_headers(ctx, case_factory, cookie_header, param_name, expected_cookie_header):
     api = ctx.openapi.apps.success()
@@ -286,10 +297,10 @@ def test_remove_auth_strips_cookie_from_headers(ctx, case_factory, cookie_header
             {"headers": {"Cookie": "theme=dark", "X-Trace": "1"}},
         ),
         ("cookie", {"headers": {"cookie": "sid=abc; theme=dark"}}, {"headers": {"cookie": "theme=dark"}}),
-        ("cookie", {"headers": {"Cookie": "sid=a; $=b"}}, {"headers": {}}),
+        ("cookie", {"headers": {"Cookie": "sid=a; $=b"}}, {"headers": {"Cookie": "$=b"}}),
         ("query", {"params": "?a=%20&sid=1&flag&s%69d=2&sid"}, {"params": "a=%20&flag"}),
     ],
-    ids=["only-param", "mixed", "lowercase", "unparsable", "query-string"],
+    ids=["only-param", "mixed", "lowercase", "dollar-in-name", "query-string"],
 )
 def test_retry_transport_kwargs_strip_credentials_from_text(location, kwargs, expected):
     assert build_retry_transport_kwargs(kwargs, [api_key("sid", location)]) == expected

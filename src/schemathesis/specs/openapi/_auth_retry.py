@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import MutableMapping
-from http.cookies import CookieError, SimpleCookie
 from typing import TYPE_CHECKING, Any, cast
 
 from schemathesis.core.parameters import ParameterLocation
 from schemathesis.core.text import base64_text
+from schemathesis.core.transport import split_cookie_pairs
 from schemathesis.transport.prepare import query_by_name, without_query_parameters
 
 if TYPE_CHECKING:
@@ -86,27 +86,13 @@ def _query_names(security_parameters: list[SecurityParameter]) -> set[str]:
     return {parameter.name for parameter in security_parameters if parameter.location == ParameterLocation.QUERY}
 
 
-def parse_cookie_header(value: str) -> SimpleCookie | None:
-    """Cookies in a `Cookie` header value, or `None` if the header is unparsable."""
-    parsed: SimpleCookie = SimpleCookie()
-    try:
-        parsed.load(value)
-    except CookieError:
-        return None
-    return parsed
-
-
 def remove_auth_from_cookie_header(headers: MutableMapping[str, str], name: str) -> None:
-    """Strip a cookie from the `Cookie` header in-place, whatever the header name's case."""
+    """Strip a cookie from the `Cookie` header in-place, whatever the header name's case; the rest stays as written."""
     for key in [key for key in headers if key.lower() == "cookie"]:
-        parsed = parse_cookie_header(headers[key])
-        if parsed is None:
-            # Unparsable header: drop it entirely rather than risk keeping the auth cookie.
-            del headers[key]
-            continue
-        parsed.pop(name, None)
-        if parsed:
-            headers[key] = "; ".join(f"{k}={v.coded_value}" for k, v in parsed.items())
+        kept = ["".join(pair) for pair in split_cookie_pairs(headers[key]) if pair[0].strip() != name]
+        header = ";".join(kept).strip("; ")
+        if header:
+            headers[key] = header
         else:
             del headers[key]
 

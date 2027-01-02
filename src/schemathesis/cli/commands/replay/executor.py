@@ -24,7 +24,7 @@ from schemathesis.core.transport import (
     Response,
     StatusClass,
     find_header,
-    split_cookie_pairs,
+    iter_cookies,
     status_label,
 )
 from schemathesis.engine import Status
@@ -940,9 +940,8 @@ def _masked_parameters(step: CrashStep, replacement: str) -> list[tuple[Paramete
 def _cookie_values(header: str) -> dict[str, str]:
     """Cookies of a `Cookie` header by name; the first of repeated names wins."""
     values: dict[str, str] = {}
-    for name, separator, value in split_cookie_pairs(header):
-        if separator:
-            values.setdefault(name.strip(), value.strip())
+    for name, value in iter_cookies(header):
+        values.setdefault(name, value)
     return values
 
 

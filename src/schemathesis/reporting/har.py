@@ -9,7 +9,7 @@ import harfile
 from schemathesis.config import OutputConfig
 from schemathesis.core.output.sanitization import headers_for_output, url_for_output
 from schemathesis.core.timing import format_timestamp
-from schemathesis.core.transport import Headers, Response, response_content_type
+from schemathesis.core.transport import Headers, Response, find_header, iter_cookies, response_content_type
 from schemathesis.engine.recorder import Interaction, RecordedScenario
 from schemathesis.reporting._writer import ReportWriter, TextOutput
 
@@ -112,7 +112,7 @@ def add_har_entry(har: harfile.HarFile, interaction: Interaction, config: Output
                 harfile.Record(name=name, value=value)
                 for name, value in parse_qsl(query_params, keep_blank_values=True)
             ],
-            cookies=_extract_cookies(request_headers.get("Cookie", [])),
+            cookies=_request_cookies(find_header(request_headers.items(), "Cookie") or []),
             headersSize=_headers_size(request_header_records),
             bodySize=interaction.request.body_size or 0,
             postData=post_data,
@@ -136,6 +136,15 @@ def _har_headers(headers: Headers) -> list[harfile.Record]:
 def _headers_size(headers: list[harfile.Record]) -> int:
     # 4 is for ": " and "\r\n"
     return sum(len(header.name) + 4 + len(header.value) for header in headers)
+
+
+def _request_cookies(headers: list[str]) -> list[harfile.Cookie]:
+    return [
+        # A quoted value is reported without its quotes
+        harfile.Cookie(name=name, value=SimpleCookie().value_decode(value)[0])
+        for header in headers
+        for name, value in iter_cookies(header)
+    ]
 
 
 def _extract_cookies(headers: list[str]) -> list[harfile.Cookie]:
