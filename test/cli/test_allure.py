@@ -138,6 +138,33 @@ def test_examples_phase_skip_cleared_when_coverage_runs(ctx, cli, tmp_path):
         assert data.get("statusDetails", {}).get("message") != "No examples in schema"
 
 
+def test_allure_shows_every_error_of_skipped_operation(ctx, cli, tmp_path):
+    api = ctx.openapi.apps.success()
+    allure_dir = tmp_path / "allure-results"
+    xml_path = tmp_path / "junit.xml"
+    module = ctx.write_pymodule(
+        """
+@schemathesis.check
+def crash(ctx, response, case):
+    raise {"coverage": ValueError, "fuzzing": TypeError}[case.meta.phase.name.value]("Crashed")
+"""
+    )
+    cli.run(
+        api.schema_url,
+        "--phases=examples,coverage,fuzzing",
+        "--checks=crash",
+        "--max-examples=1",
+        f"--report-allure-path={allure_dir}",
+        f"--report-junit-path={xml_path}",
+        hooks=module,
+    )
+    errors = [element.text for element in ElementTree.parse(xml_path).iter("error")]
+    assert len(errors) == 2
+    assert [(item["status"], item["statusDetails"]) for item in allure_results(allure_dir)] == [
+        ("broken", {"message": "\n\n".join(errors)})
+    ]
+
+
 def test_allure_layer_label(ctx, cli, tmp_path):
     api = ctx.openapi.apps.success()
     allure_dir = tmp_path / "allure-results"

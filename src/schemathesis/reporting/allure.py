@@ -83,7 +83,7 @@ class AllureWriter:
         self._failures: dict[str, list[GroupedFailures]] = {}
         self._seen_failures: dict[str, set[tuple[str, Failure]]] = {}
         self._skip_reasons: dict[str, str] = {}
-        self._status_messages: dict[str, str] = {}
+        self._status_messages: dict[str, list[str]] = {}
         self._attachment_bodies: dict[str, bytes] = {}
         self._output_dir.mkdir(parents=True, exist_ok=True)
         self._logger = AllureFileLogger(str(self._output_dir))
@@ -173,7 +173,7 @@ class AllureWriter:
             tags=tags,
         )
         if message is not None and not grouped and status in (Status.FAILURE, Status.ERROR):
-            self._status_messages.setdefault(recorder.label, message)
+            self._status_messages.setdefault(recorder.label, []).append(message)
 
     def unskip(self, labels: Iterable[str]) -> None:
         """Drop skip reasons of the given labels that passed; another scenario tested them."""
@@ -183,9 +183,8 @@ class AllureWriter:
                 self._skip_reasons.pop(label, None)
 
     def record_error(self, label: str, message: str) -> None:
-        result = self._get_or_create(label)
-        result.status = "broken"
-        result.statusDetails = StatusDetails(message=message)
+        self._get_or_create(label).status = "broken"
+        self._status_messages.setdefault(label, []).append(message)
 
     def accumulate_attachment(self, label: str, name: str, body: bytes, attachment_type: _HasMimeType | None) -> None:
         mime = attachment_type.mime_type if isinstance(attachment_type, _HasMimeType) else "text/plain"
@@ -222,10 +221,12 @@ class AllureWriter:
                         stop=result.stop,
                     )
                     result.steps.append(step)
-            elif label in self._skip_reasons:
+            if label in self._status_messages:
+                # Several pytest tests of one operation can end with the same message
+                messages = dict.fromkeys(self._status_messages[label])
+                result.statusDetails = StatusDetails(message="\n\n".join(messages))
+            elif not groups and label in self._skip_reasons:
                 result.statusDetails = StatusDetails(message=self._skip_reasons[label])
-            elif label in self._status_messages:
-                result.statusDetails = StatusDetails(message=self._status_messages[label])
 
             for attachment in result.attachments:
                 body = self._attachment_bodies.get(attachment.source)

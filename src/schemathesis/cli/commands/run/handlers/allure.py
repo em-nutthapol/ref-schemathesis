@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from schemathesis.cli.commands.run.handlers.base import EventHandler
+from schemathesis.cli.commands.run.handlers.base import EventHandler, record_error
 from schemathesis.cli.events import LoadingFinished
 from schemathesis.engine import events
 from schemathesis.reporting.recorders import scenario_records
@@ -15,12 +15,13 @@ if TYPE_CHECKING:
 
 
 class AllureHandler(EventHandler):
-    __slots__ = ("writer",)
+    __slots__ = ("writer", "errors")
 
     def __init__(self, output_dir: Path, config: OutputConfig) -> None:
         from schemathesis.reporting.allure import AllureWriter
 
         self.writer: AllureWriter = AllureWriter(output_dir=output_dir, config=config)
+        self.errors: set[events.NonFatalError] = set()
 
     def handle_event(self, ctx: BaseExecutionContext, event: events.EngineEvent) -> None:
         for record in scenario_records(ctx.statistic, event):
@@ -34,11 +35,7 @@ class AllureHandler(EventHandler):
             )
         if isinstance(event, LoadingFinished):
             self.writer.api_title = event.title
-        elif isinstance(event, events.NonFatalError):
-            message = event.info.format(
-                base_url_is_set=ctx.base_url_is_set, sanitization=ctx.config.output.sanitization
-            )
-            self.writer.record_error(label=event.label, message=message)
+        record_error(self.writer, ctx, event, recorded=self.errors)
 
     def shutdown(self, ctx: BaseExecutionContext) -> None:
         self.writer.unskip(ctx.statistic.tested_operations)

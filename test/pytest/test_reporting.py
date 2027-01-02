@@ -99,6 +99,43 @@ def test_reports_use_pytest_outcome(testdir, tmp_path, ctx, outcome, junit, allu
     assert (_junit_outcomes(junit_path), allure_outcomes(allure_dir)) == ({label: junit}, {label: allure})
 
 
+def test_allure_report_shows_every_error_of_operation(testdir, tmp_path, ctx):
+    api = ctx.openapi.apps.failure()
+    allure_dir = tmp_path / "allure-results"
+    testdir.make_test(
+        f"""
+schema = schemathesis.openapi.from_url("{api.schema_url}")
+schema.config.reports.update(allure_path=r"{allure_dir}")
+
+@schema.parametrize()
+def test_skip(case):
+    pytest.skip("why")
+
+@schema.parametrize()
+@settings(max_examples=1)
+def test_check_failure(case):
+    case.call_and_validate()
+
+@schema.parametrize()
+@settings(max_examples=1)
+def test_assertion(case):
+    assert False, "boom"
+
+@schema.parametrize()
+@settings(max_examples=1)
+def test_runtime_error(case):
+    raise RuntimeError("bug")
+"""
+    )
+
+    testdir.runpytest()
+
+    assert [
+        (item["status"], item["statusDetails"], [step["status"] for step in item["steps"]])
+        for item in allure_results(allure_dir)
+    ] == [("broken", {"message": "boom\nassert False\n\nRuntimeError: bug"}, ["failed"])]
+
+
 def test_reports_written_via_config(testdir, ctx):
     api = ctx.openapi.apps.success()
     # Each report goes into its own directory that does not exist yet.

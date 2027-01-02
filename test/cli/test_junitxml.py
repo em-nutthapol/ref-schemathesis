@@ -202,7 +202,10 @@ def test_internal_error(ctx, cli, tmp_path, monkeypatch):
 
     monkeypatch.setattr(executor, "from_schema", crash)
     xml_path = tmp_path / "junit.xml"
-    cli.run(ctx.openapi.apps.success().schema_url, f"--report-junit-path={xml_path}")
+    allure_dir = tmp_path / "allure-results"
+    cli.run(
+        ctx.openapi.apps.success().schema_url, f"--report-junit-path={xml_path}", f"--report-allure-path={allure_dir}"
+    )
     testsuite = ElementTree.parse(xml_path).getroot()[0]
     testcase = testsuite[0]
     assert (testsuite.attrib["errors"], testcase.attrib["name"], testcase[0].tag) == (
@@ -212,6 +215,9 @@ def test_internal_error(ctx, cli, tmp_path, monkeypatch):
     )
     # The traceback below contains machine-specific paths
     assert testcase[0].text.startswith("Runtime Error\n\nEngine crashed\n\n    Traceback (most recent call last):\n")
+    assert [(item["name"], item["status"], item["statusDetails"]) for item in allure_results(allure_dir)] == [
+        ("Test Execution Error", "broken", {"message": testcase[0].text})
+    ]
 
 
 @pytest.mark.parametrize("command", ["run", "fuzz"])
@@ -236,8 +242,9 @@ def test_schema_loading_error(ctx, cli, tmp_path, command, location, error):
     malformed = tmp_path / "broken.json"
     malformed.write_text('{"openapi": "3.0.0", "info": "', encoding="utf-8")
     xml_path = tmp_path / "junit.xml"
+    allure_dir = tmp_path / "allure-results"
     location = location.format(malformed=malformed, base_url=api.base_url)
-    cli.main(command, location, f"--report-junit-path={xml_path}")
+    cli.main(command, location, f"--report-junit-path={xml_path}", f"--report-allure-path={allure_dir}")
     counts = 'errors="1" failures="0" skipped="0" tests="1" time="0.000000"'
     assert xml_path.read_text(encoding="utf-8") == (
         '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -249,6 +256,9 @@ def test_schema_loading_error(ctx, cli, tmp_path, command, location, error):
         "  </testsuite>\n"
         "</testsuites>"
     )
+    assert [(item["name"], item["status"], item["statusDetails"]) for item in allure_results(allure_dir)] == [
+        ("Schema Loading Error", "broken", {"message": error})
+    ]
 
 
 def extract_message(testcase, server_host):

@@ -11,10 +11,18 @@ from typing import IO, TYPE_CHECKING, Any, Generic, TypeVar
 import click
 
 from schemathesis.cli.events import LoadingStarted
-from schemathesis.cli.output import Indent, LoadingProgressManager, display_fatal_error, display_reports
+from schemathesis.cli.output import (
+    Indent,
+    LoadingProgressManager,
+    display_fatal_error,
+    display_reports,
+    fatal_error_title,
+    loader_error_tip,
+)
 from schemathesis.core.errors import HookExecutionError, LoaderError
 from schemathesis.core.output.sanitization import url_or_path_for_output
 from schemathesis.engine import events
+from schemathesis.engine.errors import EngineErrorInfo
 from schemathesis.engine.recorder import RecordedScenario
 
 if TYPE_CHECKING:
@@ -22,6 +30,8 @@ if TYPE_CHECKING:
 
     from schemathesis.cli.context import BaseExecutionContext
     from schemathesis.config import OutputConfig
+    from schemathesis.reporting.allure import AllureWriter
+    from schemathesis.reporting.junitxml import JunitXmlWriter
 
 T = TypeVar("T", bound="BaseExecutionContext")
 ItemT = TypeVar("ItemT")
@@ -177,3 +187,36 @@ def write_until_finished(
             if item is None:
                 break
             write(item)
+
+
+def record_error(
+    writer: JunitXmlWriter | AllureWriter,
+    ctx: BaseExecutionContext,
+    event: events.EngineEvent,
+    *,
+    recorded: set[events.NonFatalError],
+) -> None:
+    """Write an error event to a report; any other event, or an error that is already `recorded`, is ignored."""
+    # One error per label and error type, however many phases raise it, as in the CLI output
+    if isinstance(event, events.NonFatalError) and event not in recorded:
+        recorded.add(event)
+        message = event.info.format(base_url_is_set=ctx.base_url_is_set, sanitization=ctx.config.output.sanitization)
+        writer.record_error(label=event.label, message=message)
+    elif isinstance(event, events.FatalError):
+        # A run stopped before testing, e.g. by a schema that fails to load, must not read as an empty passing report
+        writer.record_error(
+            label=fatal_error_title(event),
+            message=_fatal_error_text(event.exception, wait_for_schema=ctx.config.wait_for_schema),
+        )
+
+
+def _fatal_error_text(exception: Exception, *, wait_for_schema: float | int | None) -> str:
+    if not isinstance(exception, LoaderError):
+        return EngineErrorInfo(error=exception).format()
+    lines = [exception.message]
+    if exception.extras:
+        lines.extend(["", *(f"    {extra}" for extra in exception.extras)])
+    tip = loader_error_tip(exception, wait_for_schema=wait_for_schema)
+    if tip is not None:
+        lines.append(f"\nTip: {tip}")
+    return "\n".join(lines)
